@@ -286,13 +286,13 @@ class _DeliveryHeader extends StatelessWidget {
             children: [
               // Sheetal Logo (white logo so it clearly pops on magenta background)
               Image.asset(
-                'assets/images/logo_white.webp',
-                height: 38,
+                'assets/images/sheetal_mart_no_purple_transparent.png',
+                height: 58,
                 fit: BoxFit.contain,
                 errorBuilder: (_, _, _) => Image.asset(
-                  'assets/images/logo.png',
+                  'assets/images/sheetal_mart_no_purple_transparent.png',
                   color: Colors.white,
-                  height: 38,
+                  height: 58,
                   fit: BoxFit.contain,
                   errorBuilder: (_, _, _) => const Column(
                     crossAxisAlignment: CrossAxisAlignment.start,

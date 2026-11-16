@@ -1,9 +1,13 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:sheetal_icecream/features/shell/presentation/session_root.dart';
 
 class SplashScreen extends StatefulWidget {
-  const SplashScreen({super.key, this.duration = const Duration(milliseconds: 2400)});
+  const SplashScreen({
+    super.key,
+    this.duration = const Duration(milliseconds: 2800),
+  });
 
   final Duration duration;
 
@@ -14,9 +18,9 @@ class SplashScreen extends StatefulWidget {
 class _SplashScreenState extends State<SplashScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
-  late final Animation<double> _scaleAnimation;
-  late final Animation<double> _fadeAnimation;
-  late final Animation<double> _subtextFade;
+  late final Animation<double> _fade;
+  late final Animation<double> _scale;
+  late final Animation<Offset> _slide;
 
   Timer? _timer;
   bool _hasNavigated = false;
@@ -26,34 +30,41 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   void initState() {
     super.initState();
+    SystemChrome.setSystemUIOverlayStyle(
+      const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.light,
+        systemNavigationBarColor: _pink,
+        systemNavigationBarIconBrightness: Brightness.light,
+      ),
+    );
+
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     );
 
-    _scaleAnimation = Tween<double>(begin: 0.78, end: 1.0).animate(
+    _fade = CurvedAnimation(
+      parent: _controller,
+      curve: const Interval(0.0, 0.7, curve: Curves.easeOut),
+    );
+    _scale = Tween<double>(begin: 0.94, end: 1).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: Curves.easeOutBack,
+        curve: const Interval(0.0, 0.85, curve: Curves.easeOutCubic),
       ),
     );
-
-    _fadeAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
+    _slide = Tween<Offset>(
+      begin: const Offset(0, 0.04),
+      end: Offset.zero,
+    ).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.0, 0.7, curve: Curves.easeIn),
-      ),
-    );
-
-    _subtextFade = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: const Interval(0.4, 1.0, curve: Curves.easeIn),
+        curve: const Interval(0.05, 1, curve: Curves.easeOutCubic),
       ),
     );
 
     _controller.forward();
-
     _timer = Timer(widget.duration, _navigateToHome);
   }
 
@@ -66,13 +77,10 @@ class _SplashScreenState extends State<SplashScreen>
       PageRouteBuilder(
         pageBuilder: (_, animation, _) => const SessionRoot(),
         transitionsBuilder: (_, animation, _, child) => FadeTransition(
-          opacity: CurvedAnimation(
-            parent: animation,
-            curve: Curves.easeInOut,
-          ),
+          opacity: CurvedAnimation(parent: animation, curve: Curves.easeInOut),
           child: child,
         ),
-        transitionDuration: const Duration(milliseconds: 500),
+        transitionDuration: const Duration(milliseconds: 480),
       ),
     );
   }
@@ -86,66 +94,108 @@ class _SplashScreenState extends State<SplashScreen>
 
   @override
   Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+
     return GestureDetector(
       onTap: _navigateToHome,
       child: Scaffold(
         backgroundColor: _pink,
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 36),
-            child: AnimatedBuilder(
-              animation: _controller,
-              builder: (context, _) {
-                return Opacity(
-                  opacity: _fadeAnimation.value,
-                  child: Transform.scale(
-                    scale: _scaleAnimation.value,
+        body: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            return FadeTransition(
+              opacity: _fade,
+              child: SlideTransition(
+                position: _slide,
+                child: ScaleTransition(
+                  scale: _scale,
+                  child: SafeArea(
+                    bottom: false,
                     child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Image.asset(
-                          'assets/images/logo_white.webp',
-                          width: 250,
-                          fit: BoxFit.contain,
-                        ),
-                        const SizedBox(height: 36),
-                        Container(
-                          width: 168,
-                          height: 168,
-                          decoration: const BoxDecoration(
-                            color: Colors.white,
-                            shape: BoxShape.circle,
-                          ),
-                          padding: const EdgeInsets.all(18),
+                        SizedBox(height: size.height * 0.02),
+                        // Brand logo — pink jpeg matches splash, no black box
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 28),
                           child: Image.asset(
-                            'assets/images/slider-cone.png',
+                            'assets/images/sheetal_mart_logo.jpeg',
+                            height: size.height * 0.25,
                             fit: BoxFit.contain,
                           ),
                         ),
-                        const SizedBox(height: 28),
-                        Opacity(
-                          opacity: _subtextFade.value,
-                          child: const Text(
-                            'Happiness in Every Scoop',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w500,
-                              letterSpacing: 0.2,
+                        SizedBox(height: size.height * 0.01),
+                        // Hero fills the rest — white stage so pink art pops
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: const BorderRadius.vertical(
+                                  top: Radius.circular(36),
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.18),
+                                    blurRadius: 28,
+                                    offset: const Offset(0, -6),
+                                  ),
+                                ],
+                              ),
+                              child: ClipRRect(
+                                borderRadius: const BorderRadius.vertical(
+                                  top: Radius.circular(36),
+                                ),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        8,
+                                        20,
+                                        8,
+                                        56,
+                                      ),
+                                      child: Image.asset(
+                                        'assets/images/bring_your_taste_home.jpg',
+                                        fit: BoxFit.contain,
+                                        alignment: Alignment.topCenter,
+                                      ),
+                                    ),
+                                    Align(
+                                      alignment: Alignment.bottomCenter,
+                                      child: Padding(
+                                        padding: EdgeInsets.only(
+                                          bottom:
+                                              18 +
+                                              MediaQuery.paddingOf(context)
+                                                  .bottom,
+                                        ),
+                                        child: const SizedBox(
+                                          width: 26,
+                                          height: 26,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.6,
+                                            color: _pink,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ],
                     ),
                   ),
-                );
-              },
-            ),
-          ),
+                ),
+              ),
+            );
+          },
         ),
       ),
     );
   }
 }
-

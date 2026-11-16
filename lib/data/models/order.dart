@@ -28,15 +28,15 @@ class CustomerOrderItem {
 
   factory CustomerOrderItem.fromMap(Map<String, dynamic> map) {
     return CustomerOrderItem(
-      id: map['id'] is num ? (map['id'] as num).toInt() : null,
+      id: _asInt(map['id']),
       orderId: map['order_id']?.toString(),
-      productId: map['product_id'] is num ? (map['product_id'] as num).toInt() : null,
-      variantId: map['variant_id'] is num ? (map['variant_id'] as num).toInt() : null,
+      productId: _asInt(map['product_id']),
+      variantId: _asInt(map['variant_id']),
       productName: map['product_name']?.toString() ?? 'Ice Cream',
       unitLabel: map['unit_label']?.toString() ?? '',
-      unitPrice: map['unit_price'] is num ? (map['unit_price'] as num).round() : 0,
-      quantity: map['quantity'] is num ? (map['quantity'] as num).toInt() : 1,
-      lineTotal: map['line_total'] is num ? (map['line_total'] as num).round() : 0,
+      unitPrice: _asInt(map['unit_price']) ?? 0,
+      quantity: _asInt(map['quantity']) ?? 1,
+      lineTotal: _asInt(map['line_total']) ?? 0,
       imageUrl: map['image_url']?.toString(),
     );
   }
@@ -44,7 +44,7 @@ class CustomerOrderItem {
   Map<String, dynamic> toMap() {
     return {
       if (orderId != null) 'order_id': orderId,
-      if (productId != null) 'product_id': productId,
+      'product_id': productId,
       if (variantId != null && variantId! > 0) 'variant_id': variantId,
       'product_name': productName,
       'unit_label': unitLabel,
@@ -53,6 +53,12 @@ class CustomerOrderItem {
       'line_total': lineTotal,
       if (imageUrl != null) 'image_url': imageUrl,
     };
+  }
+
+  static int? _asInt(dynamic value) {
+    if (value == null) return null;
+    if (value is num) return value.toInt();
+    return int.tryParse(value.toString());
   }
 }
 
@@ -75,7 +81,21 @@ class CustomerOrder {
     this.etaMinutes = 30,
     required this.createdAt,
     this.items = const [],
+    this.driverId,
+    this.deliveryLat,
+    this.deliveryLng,
+    this.cancelReason,
+    this.partnerDeadlineAt,
+    this.partnerSearchRounds = 0,
   });
+
+  static const activeStatuses = {'placed', 'preparing', 'out_for_delivery'};
+
+  /// Seconds before we expand search / rebroadcast.
+  static const partnerExpandAfterSeconds = 120;
+
+  /// Seconds before unassigned order auto-cancels.
+  static const partnerCancelAfterSeconds = 300;
 
   final String id;
   final String orderNumber;
@@ -94,9 +114,93 @@ class CustomerOrder {
   final int etaMinutes;
   final DateTime createdAt;
   final List<CustomerOrderItem> items;
+  final String? driverId;
+  final double? deliveryLat;
+  final double? deliveryLng;
+  final String? cancelReason;
+  final DateTime? partnerDeadlineAt;
+  final int partnerSearchRounds;
+
+  bool get isActive => activeStatuses.contains(status.toLowerCase());
+
+  bool get hasDriver => driverId != null && driverId!.isNotEmpty;
+
+  bool get canTrackLive =>
+      isActive && (hasDriver || status.toLowerCase() == 'out_for_delivery');
+
+  bool get isWaitingForPartner =>
+      status.toLowerCase() == 'placed' && !hasDriver;
+
+  bool get cancelledNoDriver =>
+      status.toLowerCase() == 'cancelled' &&
+      (cancelReason == 'no_driver_available' ||
+          (cancelReason ?? '').contains('no_driver'));
+
+  DateTime get partnerDeadline =>
+      partnerDeadlineAt ??
+      createdAt.add(const Duration(seconds: partnerCancelAfterSeconds));
+
+  int get partnerSecondsRemaining {
+    final secs = partnerDeadline.difference(DateTime.now()).inSeconds;
+    return secs < 0 ? 0 : secs;
+  }
+
+  int get partnerAgeSeconds {
+    final secs = DateTime.now().difference(createdAt).inSeconds;
+    return secs < 0 ? 0 : secs;
+  }
+
+  /// searching | expanding | assigned | cancelled
+  String get partnerSearchPhase {
+    if (hasDriver || status.toLowerCase() != 'placed') {
+      if (status.toLowerCase() == 'cancelled') return 'cancelled';
+      return 'assigned';
+    }
+    if (partnerAgeSeconds >= partnerCancelAfterSeconds) return 'cancelled';
+    if (partnerAgeSeconds >= partnerExpandAfterSeconds) return 'expanding';
+    return 'searching';
+  }
+
+  CustomerOrder copyWith({
+    String? status,
+    String? driverId,
+    double? deliveryLat,
+    double? deliveryLng,
+    List<CustomerOrderItem>? items,
+    String? cancelReason,
+    DateTime? partnerDeadlineAt,
+    int? partnerSearchRounds,
+  }) {
+    return CustomerOrder(
+      id: id,
+      orderNumber: orderNumber,
+      userId: userId,
+      status: status ?? this.status,
+      paymentMethod: paymentMethod,
+      paymentStatus: paymentStatus,
+      subtotal: subtotal,
+      deliveryFee: deliveryFee,
+      handlingFee: handlingFee,
+      total: total,
+      customerName: customerName,
+      customerPhone: customerPhone,
+      addressText: addressText,
+      addressLabel: addressLabel,
+      etaMinutes: etaMinutes,
+      createdAt: createdAt,
+      items: items ?? this.items,
+      driverId: driverId ?? this.driverId,
+      deliveryLat: deliveryLat ?? this.deliveryLat,
+      deliveryLng: deliveryLng ?? this.deliveryLng,
+      cancelReason: cancelReason ?? this.cancelReason,
+      partnerDeadlineAt: partnerDeadlineAt ?? this.partnerDeadlineAt,
+      partnerSearchRounds: partnerSearchRounds ?? this.partnerSearchRounds,
+    );
+  }
 
   factory CustomerOrder.fromMap(Map<String, dynamic> map) {
-    final rawItems = map['items'] ?? map['order_items'];
+    // Prefer relational order_items (has product_id column), else JSONB items.
+    final rawItems = map['order_items'] ?? map['items'];
     final itemsList = <CustomerOrderItem>[];
     if (rawItems is List) {
       for (final raw in rawItems) {
@@ -106,18 +210,17 @@ class CustomerOrder {
       }
     }
 
-    DateTime parsedDate;
-    try {
-      parsedDate = map['created_at'] != null
-          ? DateTime.parse(map['created_at'].toString()).toLocal()
-          : DateTime.now();
-    } catch (_) {
-      parsedDate = DateTime.now();
-    }
+    final parsedDate = _parseTimestamp(map['created_at']) ?? DateTime.now();
 
     final id = map['id']?.toString() ?? '';
     final orderNum = map['order_number']?.toString() ??
         (id.length > 8 ? 'SHT${id.substring(0, 6).toUpperCase()}' : 'SHT100000');
+
+    final driverRaw = map['driver_id']?.toString();
+    final driverId =
+        (driverRaw == null || driverRaw.isEmpty || driverRaw == 'null')
+            ? null
+            : driverRaw;
 
     return CustomerOrder(
       id: id,
@@ -141,7 +244,21 @@ class CustomerOrder {
       etaMinutes: map['eta_minutes'] is num ? (map['eta_minutes'] as num).toInt() : 30,
       createdAt: parsedDate,
       items: itemsList,
+      driverId: driverId,
+      deliveryLat: _asDouble(map['delivery_lat']),
+      deliveryLng: _asDouble(map['delivery_lng']),
+      cancelReason: map['cancel_reason']?.toString(),
+      partnerDeadlineAt: _parseTimestamp(map['partner_deadline_at']),
+      partnerSearchRounds: map['partner_search_rounds'] is num
+          ? (map['partner_search_rounds'] as num).toInt()
+          : int.tryParse('${map['partner_search_rounds'] ?? ''}') ?? 0,
     );
+  }
+
+  static double? _asDouble(dynamic value) {
+    if (value == null) return null;
+    if (value is num) return value.toDouble();
+    return double.tryParse(value.toString());
   }
 
   Map<String, dynamic> toMap() {
@@ -234,6 +351,25 @@ class CustomerOrder {
     ];
     final m = months[createdAt.month - 1];
     return '$m ${createdAt.day}, ${createdAt.year}';
+  }
+
+  /// Parses Supabase timestamptz into device-local time (IST on India phones).
+  static DateTime? _parseTimestamp(dynamic raw) {
+    if (raw == null) return null;
+    var text = raw.toString().trim();
+    if (text.isEmpty) return null;
+    // CSV / some drivers use "2026-11-13 06:33:55.516899+00"
+    text = text.replaceFirst(' ', 'T');
+    if (text.endsWith('+00')) text = '${text}00';
+    if (text.endsWith('-00')) text = '${text}00';
+    if (RegExp(r'[+-]\d{2}$').hasMatch(text)) {
+      text = '$text:00';
+    }
+    try {
+      return DateTime.parse(text).toLocal();
+    } catch (_) {
+      return null;
+    }
   }
 }
 

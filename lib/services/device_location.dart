@@ -30,6 +30,31 @@ class DeviceLocationDetails {
 class DeviceLocation {
   const DeviceLocation._();
 
+  /// Last known GPS, used when an order is placed so the partner app can map it.
+  /// Does not prompt for permission.
+  static Future<({double lat, double lng})?> quickCoordinates() async {
+    try {
+      final permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return null;
+      }
+      final last = await Geolocator.getLastKnownPosition();
+      if (last != null) {
+        return (lat: last.latitude, lng: last.longitude);
+      }
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.medium,
+          timeLimit: Duration(seconds: 4),
+        ),
+      );
+      return (lat: position.latitude, lng: position.longitude);
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<String> currentLabel() async {
     try {
       final details = await currentDetails();

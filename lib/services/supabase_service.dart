@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:sheetal_icecream/core/network/supabase_retry.dart';
 import 'package:sheetal_icecream/data/models/order.dart';
 import 'package:sheetal_icecream/data/models/user_address.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_state.dart';
@@ -67,26 +68,8 @@ class SupabaseService {
   // Network Resilience Helper
   // ---------------------------------------------------------------------
 
-  Future<T> _retry<T>(Future<T> Function() action, {int maxAttempts = 3}) async {
-    int attempts = 0;
-    while (true) {
-      try {
-        attempts++;
-        return await action();
-      } catch (e) {
-        final errStr = e.toString();
-        final isNetwork = errStr.contains('HandshakeException') ||
-            errStr.contains('SocketException') ||
-            errStr.contains('Connection terminated') ||
-            errStr.contains('ClientException') ||
-            errStr.contains('HttpException');
-        if (attempts >= maxAttempts || !isNetwork) {
-          rethrow;
-        }
-        debugPrint('[Supabase Retry] Network drop ($errStr). Retrying attempt $attempts...');
-        await Future.delayed(Duration(milliseconds: 300 * attempts));
-      }
-    }
+  Future<T> _retry<T>(Future<T> Function() action, {int maxAttempts = 5}) {
+    return withSupabaseRetry(action, maxAttempts: maxAttempts);
   }
 
   // ---------------------------------------------------------------------
@@ -358,7 +341,10 @@ class SupabaseService {
   // Orders Operations (COD & Online)
   // ---------------------------------------------------------------------
 
-  /// Creates a new order in Supabase and saves its items into the items column
+  /// Creates a new order in Supabase.
+  /// Stores each line's [product_id] in:
+  /// 1) `orders.items` JSONB
+  /// 2) `order_items` rows (when that table exists)
   Future<CustomerOrder> createOrder({
     required String orderNumber,
     required String customerName,
@@ -371,19 +357,39 @@ class SupabaseService {
     required int total,
     String paymentMethod = 'cod',
     required List<CartLine> lines,
+    double? latitude,
+    double? longitude,
   }) async {
     if (!SupabaseGate.ready) {
       throw Exception('Supabase is not initialized');
     }
+    if (lines.isEmpty) {
+      throw Exception('Cannot place an empty order');
+    }
+    for (final line in lines) {
+      if (line.product.id <= 0) {
+        throw Exception(
+          'Missing product_id for "${line.product.name}". Cannot place order.',
+        );
+      }
+    }
 
     final userId = currentUserId;
     return await _retry(() async {
-      // Build items json array
+      final active = await fetchActiveOrder();
+      if (active != null) {
+        throw Exception(
+          'You already have an active order (#${active.orderNumber}). '
+          'Please wait until it is delivered before placing another.',
+        );
+      }
+
+      // Build items json array — product_id is required on every line.
       final itemsPayload = [
         for (final line in lines)
           {
             'product_id': line.product.id,
-            'variant_id': line.variantId,
+            if (line.variantId > 0) 'variant_id': line.variantId,
             'product_name': line.product.name,
             'unit_label': line.unitLabel,
             'unit_price': line.unitPrice,
@@ -394,7 +400,7 @@ class SupabaseService {
       ];
 
       // Exact columns matching public.orders table in Supabase
-      final orderPayload = {
+      final orderPayload = <String, dynamic>{
         'order_number': orderNumber,
         'user_id': userId,
         'customer_name': customerName,
@@ -409,22 +415,101 @@ class SupabaseService {
         'total': total,
         'items': itemsPayload,
       };
+      if (latitude != null && longitude != null) {
+        orderPayload['delivery_lat'] = latitude;
+        orderPayload['delivery_lng'] = longitude;
+      }
 
-      final orderRes = await _client
-          .from('orders')
-          .insert(orderPayload)
-          .select()
-          .single();
+      Map<String, dynamic> orderRes;
+      try {
+        orderRes = await _client.from('orders').insert(orderPayload).select().single();
+      } catch (error) {
+        final message = error.toString();
+        final missingLocation = orderPayload.containsKey('delivery_lat') &&
+            (message.contains('delivery_lat') ||
+                message.contains('delivery_lng') ||
+                message.contains('PGRST204'));
+        if (!missingLocation) rethrow;
+        orderPayload.remove('delivery_lat');
+        orderPayload.remove('delivery_lng');
+        orderRes = await _client.from('orders').insert(orderPayload).select().single();
+      }
+
+      final orderId = orderRes['id']?.toString();
+      if (orderId != null && orderId.isNotEmpty) {
+        await _insertOrderItems(orderId: orderId, lines: lines);
+        // Fire-and-forget FCM to nearby online partners (Edge Function).
+        // DB trigger may also call this via pg_net / webhook when configured.
+        _notifyNearbyDrivers(orderId);
+      }
 
       // Clear remote cart after order placement
       clearCart();
 
-      debugPrint('[Order Success] Order $orderNumber placed in database with ${lines.length} items');
-      return CustomerOrder.fromMap(Map<String, dynamic>.from(orderRes));
+      debugPrint(
+        '[Order Success] Order $orderNumber placed with '
+        '${lines.length} items (product_ids: '
+        '${lines.map((l) => l.product.id).join(', ')})',
+      );
+
+      final map = Map<String, dynamic>.from(orderRes);
+      // Prefer the payload we just wrote so product_id is always present
+      // even if the select projection omits nested keys.
+      map['items'] = itemsPayload;
+      return CustomerOrder.fromMap(map);
     });
   }
 
-  /// Fetches orders for the currently authenticated user
+  /// Asks Supabase Edge Function to push FCM to nearby online drivers.
+  Future<void> _notifyNearbyDrivers(String orderId) async {
+    try {
+      // Tiny delay so AFTER INSERT trigger can finish writing driver_order_alerts.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final res = await _client.functions.invoke(
+        'notify-nearby-drivers',
+        body: {'order_id': orderId},
+      );
+      debugPrint('[Push] notify-nearby-drivers → ${res.status} ${res.data}');
+    } catch (e) {
+      debugPrint('[Push] notify-nearby-drivers failed: $e');
+    }
+  }
+
+  /// Persists line items (with product_id) into public.order_items when available.
+  Future<void> _insertOrderItems({
+    required String orderId,
+    required List<CartLine> lines,
+  }) async {
+    final rows = [
+      for (final line in lines)
+        {
+          'order_id': orderId,
+          'product_id': line.product.id,
+          if (line.variantId > 0) 'variant_id': line.variantId,
+          'product_name': line.product.name,
+          'unit_label': line.unitLabel,
+          'unit_price': line.unitPrice,
+          'quantity': line.quantity,
+          'line_total': line.lineTotal,
+          if (line.product.image != null) 'image_url': line.product.image,
+        }
+    ];
+
+    try {
+      await _client.from('order_items').insert(rows);
+      debugPrint(
+        '[Order Items] Saved ${rows.length} rows with product_id for order $orderId',
+      );
+    } catch (e) {
+      // orders.items JSONB already has product_id; order_items is optional.
+      debugPrint(
+        '[Order Items] Skipped order_items insert (table may be missing): $e',
+      );
+    }
+  }
+
+  /// Fetches orders for the currently authenticated user.
+  /// Uses `orders.items` JSONB (no order_items embed — FK often missing in schema cache).
   Future<List<CustomerOrder>> fetchUserOrders() async {
     if (!SupabaseGate.ready || !isSignedIn) return [];
     try {
@@ -438,11 +523,176 @@ class SupabaseService {
         final list = (data as List)
             .map((row) => CustomerOrder.fromMap(Map<String, dynamic>.from(row as Map)))
             .toList();
+        list.sort(_compareOrdersNewestFirst);
         return list;
       });
     } catch (e) {
       debugPrint('[Orders Error] Could not fetch user orders: $e');
       return [];
+    }
+  }
+
+  /// Latest order that is still in progress (blocks a second checkout).
+  Future<CustomerOrder?> fetchActiveOrder() async {
+    if (!SupabaseGate.ready || !isSignedIn) return null;
+    try {
+      final data = await _client
+          .from('orders')
+          .select()
+          .eq('user_id', currentUserId)
+          .inFilter('status', CustomerOrder.activeStatuses.toList())
+          .order('created_at', ascending: false)
+          .limit(1);
+      final list = data as List;
+      if (list.isEmpty) return null;
+      return CustomerOrder.fromMap(Map<String, dynamic>.from(list.first as Map));
+    } catch (e) {
+      debugPrint('[Orders] fetchActiveOrder failed: $e');
+      return null;
+    }
+  }
+
+  Future<CustomerOrder?> fetchOrderById(String orderId) async {
+    if (!SupabaseGate.ready || !isSignedIn || orderId.isEmpty) return null;
+    try {
+      final row = await _client
+          .from('orders')
+          .select()
+          .eq('id', orderId)
+          .eq('user_id', currentUserId)
+          .maybeSingle();
+      if (row == null) return null;
+      return CustomerOrder.fromMap(Map<String, dynamic>.from(row));
+    } catch (e) {
+      debugPrint('[Orders] fetchOrderById failed: $e');
+      return null;
+    }
+  }
+
+  /// Newest first; active orders win ties so “Track” stays visible on top.
+  static int _compareOrdersNewestFirst(CustomerOrder a, CustomerOrder b) {
+    final byTime = b.createdAt.compareTo(a.createdAt);
+    if (byTime != 0) return byTime;
+    if (a.isActive != b.isActive) return a.isActive ? -1 : 1;
+    return b.orderNumber.compareTo(a.orderNumber);
+  }
+
+  /// Rebroadcast / auto-cancel when no partner accepts (see no_driver_timeout.sql).
+  /// Returns phase: searching | expanding | assigned | cancelled
+  Future<({
+    String phase,
+    String status,
+    String? cancelReason,
+    int? secondsRemaining,
+  })> processPartnerSearch(String orderId) async {
+    if (!SupabaseGate.ready || orderId.isEmpty) {
+      return (
+        phase: 'searching',
+        status: 'placed',
+        cancelReason: null,
+        secondsRemaining: null,
+      );
+    }
+    try {
+      final res = await _client.rpc(
+        'process_partner_search',
+        params: {'p_order_id': orderId},
+      );
+      if (res is Map) {
+        final map = Map<String, dynamic>.from(res);
+        return (
+          phase: map['phase']?.toString() ?? 'searching',
+          status: map['status']?.toString() ?? 'placed',
+          cancelReason: map['cancel_reason']?.toString(),
+          secondsRemaining: map['seconds_remaining'] is num
+              ? (map['seconds_remaining'] as num).toInt()
+              : int.tryParse('${map['seconds_remaining'] ?? ''}'),
+        );
+      }
+    } catch (e) {
+      debugPrint('[PartnerSearch] RPC unavailable, using client fallback: $e');
+    }
+    return _partnerSearchClientFallback(orderId);
+  }
+
+  /// Works even before SQL RPC is deployed (direct cancel after 5 minutes).
+  Future<({
+    String phase,
+    String status,
+    String? cancelReason,
+    int? secondsRemaining,
+  })> _partnerSearchClientFallback(String orderId) async {
+    final order = await fetchOrderById(orderId);
+    if (order == null) {
+      return (
+        phase: 'searching',
+        status: 'placed',
+        cancelReason: null,
+        secondsRemaining: null,
+      );
+    }
+    if (order.hasDriver || order.status.toLowerCase() != 'placed') {
+      return (
+        phase: order.status.toLowerCase() == 'cancelled' ? 'cancelled' : 'assigned',
+        status: order.status,
+        cancelReason: order.cancelReason,
+        secondsRemaining: 0,
+      );
+    }
+    final remaining = order.partnerSecondsRemaining;
+    if (remaining <= 0 ||
+        order.partnerAgeSeconds >= CustomerOrder.partnerCancelAfterSeconds) {
+      try {
+        await _client.from('orders').update({
+          'status': 'cancelled',
+          'cancel_reason': 'no_driver_available',
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        }).eq('id', orderId).eq('status', 'placed');
+      } catch (e) {
+        debugPrint('[PartnerSearch] client cancel failed: $e');
+      }
+      return (
+        phase: 'cancelled',
+        status: 'cancelled',
+        cancelReason: 'no_driver_available',
+        secondsRemaining: 0,
+      );
+    }
+    return (
+      phase: order.partnerAgeSeconds >= CustomerOrder.partnerExpandAfterSeconds
+          ? 'expanding'
+          : 'searching',
+      status: 'placed',
+      cancelReason: null,
+      secondsRemaining: remaining,
+    );
+  }
+
+  /// Live coordinates for the partner assigned to [driverId].
+  Future<({double lat, double lng, String? name, String? phone})?>
+      fetchDriverLocation(String driverId) async {
+    if (!SupabaseGate.ready || driverId.isEmpty) return null;
+    try {
+      return await _retry(() async {
+        final row = await _client
+            .from('drivers')
+            .select('latitude, longitude, full_name, phone')
+            .eq('id', driverId)
+            .maybeSingle();
+        if (row == null) return null;
+        final lat = row['latitude'];
+        final lng = row['longitude'];
+        if (lat is! num || lng is! num) return null;
+        return (
+          lat: lat.toDouble(),
+          lng: lng.toDouble(),
+          name: row['full_name']?.toString(),
+          phone: row['phone']?.toString(),
+        );
+      }, maxAttempts: 3);
+    } catch (e) {
+      debugPrint('[Track] fetchDriverLocation failed: $e');
+      return null;
     }
   }
 
@@ -460,6 +710,7 @@ class SupabaseService {
         final list = (data as List)
             .map((row) => CustomerOrder.fromMap(Map<String, dynamic>.from(row as Map)))
             .toList();
+        list.sort(_compareOrdersNewestFirst);
         return list;
       });
     } catch (e) {

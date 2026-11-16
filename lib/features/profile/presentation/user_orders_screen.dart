@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
 import 'package:sheetal_icecream/data/models/order.dart';
 import 'package:sheetal_icecream/features/cart/cubit/orders_cubit.dart';
 import 'package:sheetal_icecream/features/orders/presentation/order_date_filter.dart';
+import 'package:sheetal_icecream/features/orders/presentation/order_tracking_screen.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_cubit.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_state.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
@@ -19,6 +21,7 @@ class _UserOrdersScreenState extends State<UserOrdersScreen> {
   List<CustomerOrder> _orders = [];
   bool _loading = true;
   String? _error;
+  RealtimeChannel? _statusChannel;
 
   OrderDateFilter _selectedFilter = OrderDateFilter.all;
   DateTimeRange? _customRange;
@@ -27,13 +30,46 @@ class _UserOrdersScreenState extends State<UserOrdersScreen> {
   void initState() {
     super.initState();
     _loadOrders();
+    _watchOrderStatus();
   }
 
-  Future<void> _loadOrders() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  @override
+  void dispose() {
+    final channel = _statusChannel;
+    if (channel != null && SupabaseGate.ready) {
+      Supabase.instance.client.removeChannel(channel);
+    }
+    super.dispose();
+  }
+
+  void _watchOrderStatus() {
+    if (!SupabaseGate.ready || !SupabaseService.instance.isSignedIn) return;
+    final userId = SupabaseService.instance.currentUserId;
+    _statusChannel = Supabase.instance.client
+        .channel('customer-order-status')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'orders',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_id',
+            value: userId,
+          ),
+          callback: (_) {
+            if (mounted) _loadOrders(silent: true);
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> _loadOrders({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
 
     try {
       final remote = await SupabaseService.instance.fetchUserOrders();
@@ -41,11 +77,12 @@ class _UserOrdersScreenState extends State<UserOrdersScreen> {
       setState(() {
         _orders = remote;
         _loading = false;
+        if (!silent) _error = null;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        if (!silent) _error = e.toString();
         _loading = false;
       });
     }
@@ -83,7 +120,17 @@ class _UserOrdersScreenState extends State<UserOrdersScreen> {
       }).toList();
     }
 
-    return list.where((o) => _selectedFilter.matches(o.createdAt, _customRange)).toList();
+    final filtered = list
+        .where((o) => _selectedFilter.matches(o.createdAt, _customRange))
+        .toList();
+    // Newest first; active orders on top when timestamps match.
+    filtered.sort((a, b) {
+      final byTime = b.createdAt.compareTo(a.createdAt);
+      if (byTime != 0) return byTime;
+      if (a.isActive != b.isActive) return a.isActive ? -1 : 1;
+      return b.orderNumber.compareTo(a.orderNumber);
+    });
+    return filtered;
   }
 
   @override
@@ -502,6 +549,34 @@ class _CustomerOrderCard extends StatelessWidget {
               ),
             ],
           ),
+
+          if (order.isActive) ...[
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => OrderTrackingScreen(order: order),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.delivery_dining_rounded, size: 18),
+                label: Text(
+                  order.hasDriver ? 'Track live delivery' : 'Track order',
+                ),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

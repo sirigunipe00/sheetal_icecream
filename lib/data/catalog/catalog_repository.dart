@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:sheetal_icecream/core/network/supabase_retry.dart';
 import 'package:sheetal_icecream/core/widgets/product_asset_registry.dart';
 import 'package:sheetal_icecream/data/catalog/catalogue_menus.dart';
 import 'package:sheetal_icecream/data/models/product.dart';
@@ -74,26 +75,30 @@ class SupabaseCatalogRepository extends CatalogRepository {
 
     final client = Supabase.instance.client;
 
-    try {
-      await _loadRelational(client);
-      return;
-    } on PostgrestException catch (error) {
-      if (!_isMissingSchema(error)) rethrow;
-      debugPrint('[Catalog] Relational schema is not installed ($error). Trying products.');
-    }
-
-    try {
-      await _loadFlat(client);
-    } on PostgrestException catch (error) {
-      if (_isMissingSchema(error)) {
-        throw const CatalogUnavailable(
-          'Supabase is connected, but the Sheetal tables are not created yet. '
-          'In the SQL editor, run supabase/migrations/20261016120000_init_schema.sql '
-          'and then supabase/seed.sql.',
+    await withSupabaseRetry(() async {
+      try {
+        await _loadRelational(client);
+        return;
+      } on PostgrestException catch (error) {
+        if (!_isMissingSchema(error)) rethrow;
+        debugPrint(
+          '[Catalog] Relational schema is not installed ($error). Trying products.',
         );
       }
-      rethrow;
-    }
+
+      try {
+        await _loadFlat(client);
+      } on PostgrestException catch (error) {
+        if (_isMissingSchema(error)) {
+          throw const CatalogUnavailable(
+            'Supabase is connected, but the Sheetal tables are not created yet. '
+            'In the SQL editor, run supabase/migrations/20261016120000_init_schema.sql '
+            'and then supabase/seed.sql.',
+          );
+        }
+        rethrow;
+      }
+    }, label: 'Catalog', maxAttempts: 5);
   }
 
   bool _isMissingSchema(PostgrestException error) {

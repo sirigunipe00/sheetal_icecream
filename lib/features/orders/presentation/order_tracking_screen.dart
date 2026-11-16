@@ -1,0 +1,1163 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:geocoding/geocoding.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/data/models/order.dart';
+import 'package:sheetal_icecream/services/supabase_service.dart';
+
+/// Blinkit-style live tracking: moving partner marker, route line, distance + ETA.
+class OrderTrackingScreen extends StatefulWidget {
+  const OrderTrackingScreen({super.key, required this.order});
+
+  final CustomerOrder order;
+
+  @override
+  State<OrderTrackingScreen> createState() => _OrderTrackingScreenState();
+}
+
+class _OrderTrackingScreenState extends State<OrderTrackingScreen>
+    with SingleTickerProviderStateMixin {
+  late CustomerOrder _order;
+  final MapController _mapController = MapController();
+  final Distance _geo = const Distance();
+
+  LatLng? _driverPoint;
+  LatLng? _animFrom;
+  LatLng? _animTo;
+  LatLng? _destinationOverride;
+  String? _driverName;
+  String? _driverPhone;
+  double _bearing = 0;
+  bool _loadingDriver = false;
+  bool _mapReady = false;
+  bool _followDriver = true;
+  bool _userMovedMap = false;
+  String _partnerPhase = 'searching';
+  int _secondsRemaining = CustomerOrder.partnerCancelAfterSeconds;
+
+  final List<LatLng> _trail = [];
+
+  RealtimeChannel? _orderChannel;
+  RealtimeChannel? _driverChannel;
+  Timer? _pollTimer;
+  Timer? _countdownTimer;
+  late final AnimationController _moveAnim;
+
+  /// City scooter average used for ETA (≈ 22 km/h).
+  static const _avgSpeedKmh = 22.0;
+
+  /// Somajiguda / Hyderabad fallback when order has no delivery_lat.
+  static const _defaultCenter = LatLng(17.4239, 78.4583);
+
+  @override
+  void initState() {
+    super.initState();
+    _order = widget.order;
+    _moveAnim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )..addListener(_onMoveTick);
+    _bootstrap();
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _countdownTimer?.cancel();
+    _moveAnim.dispose();
+    final client = SupabaseGate.ready ? Supabase.instance.client : null;
+    if (client != null) {
+      if (_orderChannel != null) client.removeChannel(_orderChannel!);
+      if (_driverChannel != null) client.removeChannel(_driverChannel!);
+    }
+    super.dispose();
+  }
+
+  Future<void> _bootstrap() async {
+    await _refreshOrder();
+    await _resolveDestination();
+    _watchOrder();
+    _startPolling();
+    _startCountdown();
+    await _runPartnerSearch();
+    await _refreshDriver();
+    if (_order.hasDriver) {
+      _watchDriver(_order.driverId!);
+    }
+    _fitRoute();
+  }
+
+  void _startCountdown() {
+    _countdownTimer?.cancel();
+    _secondsRemaining = _order.partnerSecondsRemaining;
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (!_order.isWaitingForPartner) {
+        _countdownTimer?.cancel();
+        return;
+      }
+      setState(() {
+        _secondsRemaining = _order.partnerSecondsRemaining;
+        _partnerPhase = _order.partnerSearchPhase;
+      });
+      if (_secondsRemaining <= 0) {
+        _runPartnerSearch();
+      }
+    });
+  }
+
+  Future<void> _resolveDestination() async {
+    if (_order.deliveryLat != null && _order.deliveryLng != null) return;
+    final address = _order.addressText.trim();
+    if (address.isEmpty) return;
+    try {
+      final places = await Geocoding().locationFromAddress(address);
+      if (places.isEmpty || !mounted) return;
+      final p = places.first;
+      setState(() {
+        _destinationOverride = LatLng(p.latitude, p.longitude);
+        _order = _order.copyWith(
+          deliveryLat: p.latitude,
+          deliveryLng: p.longitude,
+        );
+      });
+      _fitRoute();
+    } catch (e) {
+      debugPrint('[Track] geocode failed: $e');
+    }
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    // Partner writes GPS often; also tick partner-search / auto-cancel.
+    _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      if (!mounted) return;
+      await _refreshOrder(silent: true);
+      if (_order.isWaitingForPartner) {
+        await _runPartnerSearch();
+      } else if (_order.hasDriver) {
+        await _refreshDriver();
+      }
+    });
+  }
+
+  Future<void> _runPartnerSearch() async {
+    if (!_order.isWaitingForPartner && _order.status.toLowerCase() != 'placed') {
+      return;
+    }
+    if (_order.hasDriver) return;
+
+    final result =
+        await SupabaseService.instance.processPartnerSearch(_order.id);
+    if (!mounted) return;
+
+    setState(() {
+      _partnerPhase = result.phase;
+      if (result.secondsRemaining != null) {
+        _secondsRemaining = result.secondsRemaining!;
+      }
+    });
+
+    if (result.phase == 'cancelled' || result.status == 'cancelled') {
+      await _refreshOrder(silent: true);
+      setState(() {
+        _order = _order.copyWith(
+          status: 'cancelled',
+          cancelReason: result.cancelReason ?? 'no_driver_available',
+        );
+        _partnerPhase = 'cancelled';
+      });
+      _pollTimer?.cancel();
+      _countdownTimer?.cancel();
+      return;
+    }
+
+    if (result.phase == 'assigned') {
+      await _refreshOrder(silent: true);
+      if (_order.hasDriver) {
+        await _refreshDriver();
+        _watchDriver(_order.driverId!);
+        _fitRoute();
+      }
+    }
+  }
+
+  void _watchOrder() {
+    if (!SupabaseGate.ready || _order.id.isEmpty) return;
+    _orderChannel = Supabase.instance.client
+        .channel('track-order-${_order.id}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'orders',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: _order.id,
+          ),
+          callback: (_) async {
+            final prevDriver = _order.driverId;
+            await _refreshOrder(silent: true);
+            if (!mounted) return;
+            final nextDriver = _order.driverId;
+            if (nextDriver != null &&
+                nextDriver.isNotEmpty &&
+                nextDriver != prevDriver) {
+              await _refreshDriver();
+              _watchDriver(nextDriver);
+              _fitRoute();
+            }
+            if (!_order.isActive) {
+              _pollTimer?.cancel();
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  void _watchDriver(String driverId) {
+    if (!SupabaseGate.ready || driverId.isEmpty) return;
+    final client = Supabase.instance.client;
+    if (_driverChannel != null) {
+      client.removeChannel(_driverChannel!);
+      _driverChannel = null;
+    }
+    _driverChannel = client
+        .channel('track-driver-$driverId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'drivers',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: driverId,
+          ),
+          callback: (payload) {
+            final row = payload.newRecord;
+            final lat = row['latitude'];
+            final lng = row['longitude'];
+            if (lat is! num || lng is! num) return;
+            if (!mounted) return;
+            _applyDriverPoint(
+              LatLng(lat.toDouble(), lng.toDouble()),
+              name: row['full_name']?.toString(),
+              phone: row['phone']?.toString(),
+            );
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> _refreshOrder({bool silent = false}) async {
+    final fresh = await SupabaseService.instance.fetchOrderById(_order.id);
+    if (fresh == null || !mounted) return;
+    final prevDriver = _order.driverId;
+    setState(() {
+      _order = fresh.copyWith(
+        deliveryLat: fresh.deliveryLat ?? _order.deliveryLat,
+        deliveryLng: fresh.deliveryLng ?? _order.deliveryLng,
+      );
+    });
+    if (fresh.hasDriver && fresh.driverId != prevDriver) {
+      await _refreshDriver();
+      _watchDriver(fresh.driverId!);
+      _fitRoute();
+    }
+  }
+
+  Future<void> _refreshDriver() async {
+    final id = _order.driverId;
+    if (id == null || id.isEmpty) return;
+    if (mounted && _driverPoint == null) {
+      setState(() => _loadingDriver = true);
+    }
+    final loc = await SupabaseService.instance.fetchDriverLocation(id);
+    if (!mounted) return;
+    setState(() => _loadingDriver = false);
+    if (loc == null) return;
+    _applyDriverPoint(
+      LatLng(loc.lat, loc.lng),
+      name: loc.name,
+      phone: loc.phone,
+    );
+  }
+
+  void _applyDriverPoint(LatLng point, {String? name, String? phone}) {
+    final previous = _driverPoint;
+    // Ignore tiny GPS jitter (< 8 m).
+    if (previous != null && _geo(previous, point) < 8) {
+      if (name != null || phone != null) {
+        setState(() {
+          _driverName = name ?? _driverName;
+          _driverPhone = phone ?? _driverPhone;
+        });
+      }
+      return;
+    }
+
+    if (previous != null) {
+      _bearing = _bearingDegrees(previous, point);
+      _animFrom = previous;
+      _animTo = point;
+      _moveAnim
+        ..duration = Duration(
+          milliseconds: (_geo(previous, point).clamp(20, 400) * 4).round(),
+        )
+        ..forward(from: 0);
+    } else {
+      setState(() => _driverPoint = point);
+      _fitRoute();
+    }
+
+    setState(() {
+      _driverName = name ?? _driverName;
+      _driverPhone = phone ?? _driverPhone;
+      if (_trail.isEmpty || _geo(_trail.last, point) > 15) {
+        _trail.add(point);
+        if (_trail.length > 40) _trail.removeAt(0);
+      }
+    });
+
+    if (_followDriver && !_userMovedMap && previous != null) {
+      _moveMap(point);
+    }
+  }
+
+  void _onMoveTick() {
+    final from = _animFrom;
+    final to = _animTo;
+    if (from == null || to == null) return;
+    final t = Curves.easeInOut.transform(_moveAnim.value);
+    final lat = from.latitude + (to.latitude - from.latitude) * t;
+    final lng = from.longitude + (to.longitude - from.longitude) * t;
+    setState(() => _driverPoint = LatLng(lat, lng));
+  }
+
+  LatLng get _destination {
+    final lat = _order.deliveryLat;
+    final lng = _order.deliveryLng;
+    if (lat != null && lng != null) return LatLng(lat, lng);
+    return _destinationOverride ?? _driverPoint ?? _defaultCenter;
+  }
+
+  double? get _distanceMeters {
+    final driver = _driverPoint;
+    if (driver == null) return null;
+    return _geo(driver, _destination);
+  }
+
+  int? get _etaMinutes {
+    final meters = _distanceMeters;
+    if (meters == null) return null;
+    final hours = (meters / 1000) / _avgSpeedKmh;
+    final mins = (hours * 60).ceil();
+    if (mins < 1) return 1;
+    return mins.clamp(1, 90);
+  }
+
+  String get _distanceLabel {
+    final m = _distanceMeters;
+    if (m == null) return '—';
+    if (m < 1000) return '${m.round()} m';
+    return '${(m / 1000).toStringAsFixed(m < 10000 ? 1 : 0)} km';
+  }
+
+  void _moveMap(LatLng point, {double? zoom}) {
+    if (!_mapReady) return;
+    try {
+      _mapController.move(point, zoom ?? _mapController.camera.zoom);
+    } catch (_) {}
+  }
+
+  void _fitRoute() {
+    if (!_mapReady) return;
+    final points = <LatLng>[_destination];
+    if (_driverPoint != null) points.add(_driverPoint!);
+    if (points.length == 1) {
+      _moveMap(points.first, zoom: 15);
+      return;
+    }
+    try {
+      final bounds = LatLngBounds.fromPoints(points);
+      _mapController.fitCamera(
+        CameraFit.bounds(
+          bounds: bounds,
+          padding: const EdgeInsets.fromLTRB(48, 72, 48, 48),
+          maxZoom: 16.5,
+        ),
+      );
+    } catch (_) {
+      _moveMap(_driverPoint ?? _destination, zoom: 15);
+    }
+  }
+
+  static double _bearingDegrees(LatLng from, LatLng to) {
+    final lat1 = from.latitude * math.pi / 180;
+    final lat2 = to.latitude * math.pi / 180;
+    final dLng = (to.longitude - from.longitude) * math.pi / 180;
+    final y = math.sin(dLng) * math.cos(lat2);
+    final x = math.cos(lat1) * math.sin(lat2) -
+        math.sin(lat1) * math.cos(lat2) * math.cos(dLng);
+    return (math.atan2(y, x) * 180 / math.pi + 360) % 360;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final status = _order.status.toLowerCase();
+    final waitingPartner = _order.isWaitingForPartner;
+    final showMap = _order.isActive;
+    final eta = _etaMinutes;
+    final onWay = status == 'out_for_delivery' || _driverPoint != null;
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFFFF8FC),
+      appBar: AppBar(
+        title: Text('Order #${_order.orderNumber}'),
+        backgroundColor: Colors.white,
+        foregroundColor: AppColors.deepInk,
+        elevation: 0,
+        actions: [
+          if (showMap && !waitingPartner)
+            IconButton(
+              tooltip: 'Fit route',
+              onPressed: () {
+                setState(() {
+                  _userMovedMap = false;
+                  _followDriver = true;
+                });
+                _fitRoute();
+              },
+              icon: const Icon(Icons.zoom_out_map_rounded),
+            ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (waitingPartner)
+            Expanded(
+              flex: 5,
+              child: _PartnerSearchHero(
+                phase: _partnerPhase == 'cancelled'
+                    ? 'expanding'
+                    : (_partnerPhase == 'assigned' ? 'searching' : _partnerPhase),
+                secondsRemaining: _secondsRemaining,
+              ),
+            )
+          else if (status == 'cancelled')
+            Expanded(
+              flex: 4,
+              child: _NoPartnerCancelledHero(
+                reason: _order.cancelReason,
+                onTryAgain: () {
+                  Navigator.of(context).popUntil((route) => route.isFirst);
+                },
+              ),
+            )
+          else if (showMap)
+            Expanded(
+              flex: 5,
+              child: Stack(
+                children: [
+                  FlutterMap(
+                    mapController: _mapController,
+                    options: MapOptions(
+                      initialCenter: _driverPoint ?? _destination,
+                      initialZoom: 15,
+                      interactionOptions: const InteractionOptions(
+                        flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+                      ),
+                      onMapReady: () {
+                        _mapReady = true;
+                        _fitRoute();
+                      },
+                      onPositionChanged: (camera, hasGesture) {
+                        if (hasGesture) {
+                          _userMovedMap = true;
+                          _followDriver = false;
+                        }
+                      },
+                    ),
+                    children: [
+                      TileLayer(
+                        urlTemplate:
+                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        userAgentPackageName: 'in.easycloud.sheetal_ice_creams',
+                        tileProvider: NetworkTileProvider(
+                          cachingProvider: const DisabledMapCachingProvider(),
+                        ),
+                      ),
+                      if (_trail.length >= 2)
+                        PolylineLayer(
+                          polylines: [
+                            Polyline(
+                              points: List<LatLng>.from(_trail),
+                              color: AppColors.primary.withValues(alpha: 0.45),
+                              strokeWidth: 4,
+                            ),
+                          ],
+                        ),
+                      if (_driverPoint != null)
+                        PolylineLayer(
+                          polylines: [
+                            Polyline(
+                              points: [_driverPoint!, _destination],
+                              color: AppColors.royalPurple.withValues(alpha: 0.85),
+                              strokeWidth: 3.5,
+                              pattern: const StrokePattern.dotted(
+                                spacingFactor: 1.6,
+                              ),
+                            ),
+                          ],
+                        ),
+                      MarkerLayer(
+                        markers: [
+                          Marker(
+                            point: _destination,
+                            width: 48,
+                            height: 48,
+                            alignment: Alignment.topCenter,
+                            child: const Icon(
+                              Icons.home_rounded,
+                              color: AppColors.royalPurple,
+                              size: 40,
+                            ),
+                          ),
+                          if (_driverPoint != null)
+                            Marker(
+                              point: _driverPoint!,
+                              width: 56,
+                              height: 56,
+                              child: Transform.rotate(
+                                angle: _bearing * math.pi / 180,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: AppColors.primary,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: Colors.white,
+                                      width: 3,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: AppColors.primary
+                                            .withValues(alpha: 0.35),
+                                        blurRadius: 12,
+                                        spreadRadius: 2,
+                                      ),
+                                    ],
+                                  ),
+                                  child: const Icon(
+                                    Icons.two_wheeler_rounded,
+                                    color: Colors.white,
+                                    size: 26,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  if (eta != null && _driverPoint != null)
+                    Positioned(
+                      top: 12,
+                      left: 12,
+                      right: 12,
+                      child: _LiveEtaBanner(
+                        etaMinutes: eta,
+                        distanceLabel: _distanceLabel,
+                        moving: onWay,
+                      ),
+                    ),
+                  if (_loadingDriver && _driverPoint == null)
+                    const Positioned(
+                      top: 12,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: Chip(
+                          label: Text('Finding your delivery partner…'),
+                          avatar: SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_userMovedMap)
+                    Positioned(
+                      right: 12,
+                      bottom: 12,
+                      child: FloatingActionButton.small(
+                        heroTag: 'recenter',
+                        backgroundColor: Colors.white,
+                        foregroundColor: AppColors.primary,
+                        onPressed: () {
+                          setState(() {
+                            _userMovedMap = false;
+                            _followDriver = true;
+                          });
+                          _fitRoute();
+                        },
+                        child: const Icon(Icons.my_location_rounded),
+                      ),
+                    ),
+                ],
+              ),
+            )
+          else
+            Expanded(
+              flex: 3,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      status == 'delivered'
+                          ? Icons.check_circle_rounded
+                          : Icons.cancel_rounded,
+                      size: 72,
+                      color: status == 'delivered'
+                          ? AppColors.accent
+                          : const Color(0xFFDC2626),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      _order.statusLabel,
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.deepInk,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          Expanded(
+            flex: showMap || waitingPartner || status == 'cancelled' ? 4 : 5,
+            child: _StatusPanel(
+              order: _order,
+              driverName: _driverName,
+              driverPhone: _driverPhone,
+              hasLiveLocation: _driverPoint != null,
+              distanceLabel: _driverPoint != null ? _distanceLabel : null,
+              etaMinutes: eta,
+              partnerPhase: waitingPartner ? _partnerPhase : null,
+              secondsRemaining: waitingPartner ? _secondsRemaining : null,
+              onTryAgain: status == 'cancelled'
+                  ? () => Navigator.of(context).popUntil((r) => r.isFirst)
+                  : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PartnerSearchHero extends StatelessWidget {
+  const _PartnerSearchHero({
+    required this.phase,
+    required this.secondsRemaining,
+  });
+
+  final String phase;
+  final int secondsRemaining;
+
+  @override
+  Widget build(BuildContext context) {
+    final expanding = phase == 'expanding';
+    final mins = secondsRemaining ~/ 60;
+    final secs = secondsRemaining % 60;
+    final clock =
+        '${mins.toString().padLeft(1, '0')}:${secs.toString().padLeft(2, '0')}';
+
+    return Container(
+      width: double.infinity,
+      color: const Color(0xFFFFF0F7),
+      padding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: 88,
+            height: 88,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                SizedBox(
+                  width: 88,
+                  height: 88,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 5,
+                    color: AppColors.primary,
+                    backgroundColor: AppColors.linePink,
+                    value: secondsRemaining <= 0
+                        ? null
+                        : secondsRemaining /
+                            CustomerOrder.partnerCancelAfterSeconds,
+                  ),
+                ),
+                Icon(
+                  expanding
+                      ? Icons.radar_rounded
+                      : Icons.delivery_dining_rounded,
+                  size: 36,
+                  color: AppColors.primary,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 22),
+          Text(
+            expanding
+                ? 'Expanding search area…'
+                : 'Finding a delivery partner…',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w900,
+              color: AppColors.deepInk,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            expanding
+                ? 'Still looking nearby. We will cancel automatically if nobody accepts.'
+                : 'Partners nearby are being notified. Please wait a moment.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 13.5,
+              height: 1.35,
+              fontWeight: FontWeight.w600,
+              color: AppColors.softMuted,
+            ),
+          ),
+          const SizedBox(height: 18),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.borderPink),
+            ),
+            child: Text(
+              'Auto-cancel in $clock',
+              style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 14,
+                color: AppColors.royalPurple,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NoPartnerCancelledHero extends StatelessWidget {
+  const _NoPartnerCancelledHero({
+    this.reason,
+    required this.onTryAgain,
+  });
+
+  final String? reason;
+  final VoidCallback onTryAgain;
+
+  @override
+  Widget build(BuildContext context) {
+    final noDriver = reason == 'no_driver_available' ||
+        (reason ?? '').contains('no_driver');
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Icon(Icons.person_off_rounded, size: 72, color: Color(0xFFDC2626)),
+          const SizedBox(height: 14),
+          Text(
+            noDriver
+                ? 'No delivery partner available'
+                : 'Order cancelled',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w900,
+              color: AppColors.deepInk,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            noDriver
+                ? 'All partners were busy. Your order was cancelled automatically. You can place a new order now.'
+                : 'This order was cancelled.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 13.5,
+              height: 1.35,
+              color: AppColors.softMuted,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 20),
+          FilledButton(
+            onPressed: onTryAgain,
+            child: const Text('Try again'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LiveEtaBanner extends StatelessWidget {
+  const _LiveEtaBanner({
+    required this.etaMinutes,
+    required this.distanceLabel,
+    required this.moving,
+  });
+
+  final int etaMinutes;
+  final String distanceLabel;
+  final bool moving;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      elevation: 3,
+      borderRadius: BorderRadius.circular(14),
+      color: Colors.white,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: AppColors.primary.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(
+                Icons.delivery_dining_rounded,
+                color: AppColors.primary,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    moving
+                        ? 'Arriving in $etaMinutes min'
+                        : 'Partner nearby · $etaMinutes min',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      fontSize: 16,
+                      color: AppColors.deepInk,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '$distanceLabel away · live location',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.softMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusPanel extends StatelessWidget {
+  const _StatusPanel({
+    required this.order,
+    this.driverName,
+    this.driverPhone,
+    required this.hasLiveLocation,
+    this.distanceLabel,
+    this.etaMinutes,
+    this.partnerPhase,
+    this.secondsRemaining,
+    this.onTryAgain,
+  });
+
+  final CustomerOrder order;
+  final String? driverName;
+  final String? driverPhone;
+  final bool hasLiveLocation;
+  final String? distanceLabel;
+  final int? etaMinutes;
+  final String? partnerPhase;
+  final int? secondsRemaining;
+  final VoidCallback? onTryAgain;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = order.status.toLowerCase();
+    final steps = const [
+      ('placed', 'Placed'),
+      ('preparing', 'Preparing'),
+      ('out_for_delivery', 'On the way'),
+      ('delivered', 'Delivered'),
+    ];
+    final activeIndex = () {
+      switch (status) {
+        case 'placed':
+          return 0;
+        case 'preparing':
+          return 1;
+        case 'out_for_delivery':
+          return 2;
+        case 'delivered':
+          return 3;
+        default:
+          return 0;
+      }
+    }();
+
+    final headline = status == 'cancelled'
+        ? (order.cancelledNoDriver
+            ? 'Cancelled — no partner available'
+            : 'This order was cancelled')
+        : order.isWaitingForPartner
+            ? (partnerPhase == 'expanding'
+                ? 'Still searching for a free partner…'
+                : 'Looking for a delivery partner…')
+            : !hasLiveLocation
+                ? 'Partner assigned — waiting for live location'
+                : (etaMinutes != null
+                    ? 'Partner is $distanceLabel away · ~$etaMinutes min'
+                    : 'Partner is moving toward you');
+
+    return Container(
+      width: double.infinity,
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        boxShadow: [
+          BoxShadow(
+            color: Color(0x14000000),
+            blurRadius: 16,
+            offset: Offset(0, -4),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+      child: ListView(
+        children: [
+          Center(
+            child: Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: AppColors.linePink,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: order.statusColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  order.statusLabel,
+                  style: TextStyle(
+                    color: order.statusColor,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              if (hasLiveLocation && distanceLabel != null) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: AppColors.accent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    distanceLabel!,
+                    style: const TextStyle(
+                      color: Color(0xFF3F7A1A),
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
+              const Spacer(),
+              Text(
+                '₹${order.total}',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w900,
+                  fontSize: 18,
+                  color: AppColors.primary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            headline,
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: AppColors.deepInk,
+            ),
+          ),
+          if (driverName != null && driverName!.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              driverPhone != null && driverPhone!.isNotEmpty
+                  ? '$driverName · $driverPhone'
+                  : driverName!,
+              style: const TextStyle(
+                fontSize: 13,
+                color: AppColors.softMuted,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+          const SizedBox(height: 18),
+          for (var i = 0; i < steps.length; i++)
+            _StepRow(
+              label: steps[i].$2,
+              done: status == 'cancelled' ? false : i <= activeIndex,
+              isCurrent: status != 'cancelled' && i == activeIndex,
+              isLast: i == steps.length - 1,
+            ),
+          if (order.isWaitingForPartner && secondsRemaining != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              'If no partner accepts within '
+              '${(secondsRemaining! ~/ 60).toString().padLeft(1, '0')}:'
+              '${(secondsRemaining! % 60).toString().padLeft(2, '0')}, '
+              'we will cancel this order automatically.',
+              style: const TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                color: AppColors.softMuted,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+          if (status == 'cancelled') ...[
+            const SizedBox(height: 12),
+            Text(
+              order.cancelledNoDriver
+                  ? 'You can place a new order now.'
+                  : 'This order was cancelled.',
+              style: const TextStyle(
+                color: Color(0xFFDC2626),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            if (onTryAgain != null) ...[
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: onTryAgain,
+                  child: const Text('Place a new order'),
+                ),
+              ),
+            ],
+          ],
+          const SizedBox(height: 16),
+          Text(
+            order.addressText,
+            style: const TextStyle(
+              fontSize: 12.5,
+              color: AppColors.softMuted,
+              height: 1.35,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StepRow extends StatelessWidget {
+  const _StepRow({
+    required this.label,
+    required this.done,
+    required this.isCurrent,
+    required this.isLast,
+  });
+
+  final String label;
+  final bool done;
+  final bool isCurrent;
+  final bool isLast;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = done ? AppColors.accent : AppColors.linePink;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Column(
+          children: [
+            Container(
+              width: 18,
+              height: 18,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: done ? AppColors.accent : Colors.white,
+                border: Border.all(color: color, width: 2.5),
+              ),
+              child: done
+                  ? const Icon(Icons.check, size: 11, color: Colors.white)
+                  : null,
+            ),
+            if (!isLast)
+              Container(
+                width: 2,
+                height: 22,
+                color: done && !isCurrent ? AppColors.accent : AppColors.linePink,
+              ),
+          ],
+        ),
+        const SizedBox(width: 12),
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w600,
+              fontSize: 13.5,
+              color: isCurrent ? AppColors.deepInk : AppColors.softMuted,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:sheetal_icecream/core/network/supabase_retry.dart';
 import 'package:sheetal_icecream/data/catalog/catalog_repository.dart';
 import 'package:sheetal_icecream/data/models/product.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_state.dart';
@@ -26,8 +27,13 @@ class _CartKey {
 
 class CartCubit extends Cubit<CartState> {
   CartCubit(this._catalog) : super(const CartState()) {
-    loadCart();
-    _subscribeRealtime();
+    // Let splash/auth settle before hammering TLS on cold start.
+    Future<void>.delayed(const Duration(milliseconds: 700), () {
+      if (!isClosed) loadCart();
+    });
+    Future<void>.delayed(const Duration(milliseconds: 1500), () {
+      if (!isClosed) _subscribeRealtime();
+    });
     _listenAuth();
   }
 
@@ -35,11 +41,13 @@ class CartCubit extends Cubit<CartState> {
   final Map<_CartKey, int> _quantities = {};
   StreamSubscription<List<Map<String, dynamic>>>? _cartSubscription;
   StreamSubscription<AuthState>? _authSubscription;
+  Timer? _realtimeReconnect;
 
   Future<void> loadCart() async {
     if (!SupabaseGate.ready) return;
     try {
       final rows = await SupabaseService.instance.fetchCart();
+      if (isClosed) return;
       _quantities
         ..clear()
         ..addAll({
@@ -49,6 +57,11 @@ class CartCubit extends Cubit<CartState> {
       _publish();
     } catch (e) {
       debugPrint('[Cart] Initial fetch error: $e');
+      if (isTransientNetworkError(e) && !isClosed) {
+        Future<void>.delayed(const Duration(seconds: 3), () {
+          if (!isClosed) loadCart();
+        });
+      }
     }
   }
 
@@ -68,7 +81,8 @@ class CartCubit extends Cubit<CartState> {
 
   void _subscribeRealtime() {
     _cartSubscription?.cancel();
-    if (!SupabaseGate.ready) return;
+    _realtimeReconnect?.cancel();
+    if (!SupabaseGate.ready || isClosed) return;
     _cartSubscription = SupabaseService.instance.streamCart().listen((rows) {
       _quantities.clear();
       for (final row in rows) {
@@ -85,6 +99,9 @@ class CartCubit extends Cubit<CartState> {
       debugPrint('[Cart Realtime Error] $e');
       _cartSubscription?.cancel();
       _cartSubscription = null;
+      if (isTransientNetworkError(e) && !isClosed) {
+        _realtimeReconnect = Timer(const Duration(seconds: 3), _subscribeRealtime);
+      }
     });
   }
 
@@ -177,6 +194,7 @@ class CartCubit extends Cubit<CartState> {
 
   @override
   Future<void> close() {
+    _realtimeReconnect?.cancel();
     _cartSubscription?.cancel();
     _authSubscription?.cancel();
     return super.close();

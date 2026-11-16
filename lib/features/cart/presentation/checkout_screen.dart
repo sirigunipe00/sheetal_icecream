@@ -8,10 +8,13 @@ import 'package:sheetal_icecream/data/models/user_address.dart';
 import 'package:sheetal_icecream/features/address/presentation/address_form_sheet.dart';
 import 'package:sheetal_icecream/features/address/presentation/saved_addresses_sheet.dart';
 import 'package:sheetal_icecream/features/auth/presentation/auth_bottom_sheet.dart';
+import 'package:sheetal_icecream/data/models/order.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_cubit.dart';
 import 'package:sheetal_icecream/features/cart/cubit/orders_cubit.dart';
+import 'package:sheetal_icecream/features/orders/presentation/order_tracking_screen.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_cubit.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_state.dart';
+import 'package:sheetal_icecream/services/device_location.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
 
 class CheckoutScreen extends StatefulWidget {
@@ -145,11 +148,45 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
     setState(() => _submittingOrder = true);
 
+    final active = await SupabaseService.instance.fetchActiveOrder();
+    if (active != null) {
+      if (!mounted) return;
+      setState(() => _submittingOrder = false);
+      final goTrack = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Order already in progress'),
+          content: Text(
+            'You already have order #${active.orderNumber} '
+            '(${active.statusLabel}). Finish that delivery before placing another.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('OK'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Track order'),
+            ),
+          ],
+        ),
+      );
+      if (goTrack == true && mounted) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => OrderTrackingScreen(order: active),
+          ),
+        );
+      }
+      return;
+    }
+
     final formattedAddress = _selectedAddress!.formattedAddress;
     final orderNumber = 'SHT${100000 + Random().nextInt(900000)}';
-    StoreOrder finalOrder;
 
     try {
+      final coords = await DeviceLocation.quickCoordinates();
       final customerOrder = await SupabaseService.instance.createOrder(
         orderNumber: orderNumber,
         customerName: name,
@@ -162,50 +199,39 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         total: cart.total,
         paymentMethod: _payment,
         lines: cart.lines,
+        latitude: coords?.lat,
+        longitude: coords?.lng,
       );
-      finalOrder = customerOrder.toStoreOrder();
+
+      if (!mounted) return;
+      context.read<OrdersCubit>().add(customerOrder.toStoreOrder());
+      context.read<CartCubit>().clear();
+      setState(() => _submittingOrder = false);
+
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => OrderPlacedScreen(order: customerOrder),
+        ),
+      );
     } catch (e) {
       debugPrint('[Order Save Error] Could not save to database: $e');
-      finalOrder = StoreOrder(
-        number: orderNumber,
-        date: _today(),
-        lines: [
-          for (final line in cart.lines)
-            '${line.quantity} × ${line.product.name} (${line.unitLabel})',
-        ],
-        total: cart.total,
-        address: '$name, $phone\n$formattedAddress',
-        payment: _payment == 'cod' ? 'Cash on Delivery' : 'Online (demo)',
+      if (!mounted) return;
+      setState(() => _submittingOrder = false);
+      final message = e.toString().replaceFirst('Exception: ', '');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
       );
+      if (message.toLowerCase().contains('active order')) {
+        final existing = await SupabaseService.instance.fetchActiveOrder();
+        if (existing != null && mounted) {
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => OrderTrackingScreen(order: existing),
+            ),
+          );
+        }
+      }
     }
-
-    if (!mounted) return;
-    context.read<OrdersCubit>().add(finalOrder);
-    context.read<CartCubit>().clear();
-    setState(() => _submittingOrder = false);
-
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => OrderPlacedScreen(order: finalOrder)),
-    );
-  }
-
-  String _today() {
-    final now = DateTime.now();
-    const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
-    return '${now.day} ${months[now.month - 1]} ${now.year}';
   }
 
   @override
@@ -544,7 +570,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 class OrderPlacedScreen extends StatelessWidget {
   const OrderPlacedScreen({super.key, required this.order});
 
-  final StoreOrder order;
+  final CustomerOrder order;
 
   void _leave(BuildContext context, AppTab tab) {
     Navigator.of(context).popUntil((route) => route.isFirst);
@@ -553,6 +579,14 @@ class OrderPlacedScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final paymentLabel =
+        order.paymentMethod == 'cod' ? 'Cash on Delivery' : 'Online';
+    final lines = order.items.isNotEmpty
+        ? order.items
+            .map((i) => '${i.quantity} × ${i.productName} (${i.unitLabel})')
+            .toList()
+        : <String>['Order #${order.orderNumber}'];
+
     return Scaffold(
       backgroundColor: const Color(0xFFFFF8FC),
       body: SafeArea(
@@ -568,21 +602,21 @@ class OrderPlacedScreen extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              'Order No. ${order.number}',
+              'Order No. ${order.orderNumber}',
               textAlign: TextAlign.center,
               style: const TextStyle(color: AppColors.softMuted),
             ),
             const SizedBox(height: 16),
             _Summary(
               children: [
-                for (final line in order.lines)
+                for (final line in lines)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     child: Text(line),
                   ),
                 const Divider(),
                 Text(
-                  'Total (${order.payment})  ₹${order.total}',
+                  'Total ($paymentLabel)  ₹${order.total}',
                   style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
               ],
@@ -595,23 +629,39 @@ class OrderPlacedScreen extends StatelessWidget {
                   style: TextStyle(fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 4),
-                Text(order.address),
+                Text(order.addressText),
                 const SizedBox(height: 10),
                 const Text(
-                  'Estimated delivery: 25–30 min',
+                  'Finding a delivery partner (up to 5 min)',
                   style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'If nobody accepts, we cancel automatically so you can reorder.',
+                  style: TextStyle(fontSize: 12.5, color: AppColors.softMuted),
                 ),
               ],
             ),
             const SizedBox(height: 18),
             FilledButton(
+              onPressed: () {
+                Navigator.of(context).pushReplacement(
+                  MaterialPageRoute(
+                    builder: (_) => OrderTrackingScreen(order: order),
+                  ),
+                );
+              },
+              child: const Text('Track order'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton(
               onPressed: () => _leave(context, AppTab.home),
               child: const Text('Continue Shopping'),
             ),
             const SizedBox(height: 10),
-            OutlinedButton(
+            TextButton(
               onPressed: () => _leave(context, AppTab.profile),
-              child: const Text('View Order'),
+              child: const Text('View in Orders'),
             ),
           ],
         ),

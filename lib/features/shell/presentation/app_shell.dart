@@ -1,16 +1,22 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/data/models/order.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_cubit.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_state.dart';
 import 'package:sheetal_icecream/features/cart/presentation/cart_screen.dart';
 import 'package:sheetal_icecream/features/catalog/presentation/categories_screen.dart';
 import 'package:sheetal_icecream/features/catalog/presentation/home_screen.dart';
 import 'package:sheetal_icecream/features/catalog/presentation/wishlist_screen.dart';
+import 'package:sheetal_icecream/features/orders/presentation/order_tracking_screen.dart';
 import 'package:sheetal_icecream/features/profile/presentation/profile_screen.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_cubit.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_state.dart';
+import 'package:sheetal_icecream/services/supabase_service.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
@@ -25,6 +31,9 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
   late final AnimationController _navController;
   bool _navVisible = true;
   double _scrollAcc = 0;
+  CustomerOrder? _activeOrder;
+  Timer? _activeOrderTimer;
+  RealtimeChannel? _activeOrderChannel;
 
   @override
   void initState() {
@@ -34,12 +43,59 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
       duration: const Duration(milliseconds: 220),
       value: 1,
     );
+    _refreshActiveOrder();
+    _activeOrderTimer = Timer.periodic(
+      const Duration(seconds: 12),
+      (_) => _refreshActiveOrder(),
+    );
+    _watchActiveOrder();
   }
 
   @override
   void dispose() {
+    _activeOrderTimer?.cancel();
+    final channel = _activeOrderChannel;
+    if (channel != null && SupabaseGate.ready) {
+      Supabase.instance.client.removeChannel(channel);
+    }
     _navController.dispose();
     super.dispose();
+  }
+
+  Future<void> _refreshActiveOrder() async {
+    if (!SupabaseGate.ready || !SupabaseService.instance.isSignedIn) {
+      if (mounted && _activeOrder != null) {
+        setState(() => _activeOrder = null);
+      }
+      return;
+    }
+    if (_activeOrderChannel == null) {
+      _watchActiveOrder();
+    }
+    try {
+      final order = await SupabaseService.instance.fetchActiveOrder();
+      if (!mounted) return;
+      setState(() => _activeOrder = order);
+    } catch (_) {}
+  }
+
+  void _watchActiveOrder() {
+    if (!SupabaseGate.ready || !SupabaseService.instance.isSignedIn) return;
+    final userId = SupabaseService.instance.currentUserId;
+    _activeOrderChannel = Supabase.instance.client
+        .channel('shell-active-order')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'orders',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_id',
+            value: userId,
+          ),
+          callback: (_) => _refreshActiveOrder(),
+        )
+        .subscribe();
   }
 
   void _setNavVisible(bool visible) {
@@ -98,9 +154,14 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
         _setNavVisible(true);
       },
       builder: (context, shell) {
-        final showCartBar = shell.tab == AppTab.home ||
+        final showFloatingBars = shell.tab == AppTab.home ||
             shell.tab == AppTab.categories ||
             shell.tab == AppTab.wishlist;
+        final cartCount = context.watch<CartCubit>().state.itemCount;
+        final showCartBar = showFloatingBars && cartCount > 0;
+        final showActiveOrder =
+            showFloatingBars && _activeOrder != null && _activeOrder!.isActive;
+        final baseBottom = 10.0 + (_navVisible ? 0 : bottomInset);
 
         return DecoratedBox(
           decoration: const BoxDecoration(gradient: AppColors.pageGradient),
@@ -121,11 +182,22 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
                       ProfileScreen(),
                     ],
                   ),
+                  // Blinkit-style live order strip (above cart when both show).
+                  if (showActiveOrder)
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: baseBottom + (showCartBar ? 62 : 0),
+                      child: _ActiveOrderBar(
+                        order: _activeOrder!,
+                        onOpened: _refreshActiveOrder,
+                      ),
+                    ),
                   // Cart strip stays visible on both scroll directions.
                   Positioned(
                     left: 12,
                     right: 12,
-                    bottom: 10 + (_navVisible ? 0 : bottomInset),
+                    bottom: baseBottom,
                     child: _CartBar(visible: showCartBar),
                   ),
                 ],
@@ -143,6 +215,152 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
   }
 }
 
+/// Sticky “order in progress” card — Blinkit-style home affordance.
+class _ActiveOrderBar extends StatelessWidget {
+  const _ActiveOrderBar({
+    required this.order,
+    required this.onOpened,
+  });
+
+  final CustomerOrder order;
+  final VoidCallback onOpened;
+
+  String get _title {
+    switch (order.status.toLowerCase()) {
+      case 'placed':
+        return order.hasDriver
+            ? 'Partner assigned'
+            : 'Finding a delivery partner…';
+      case 'preparing':
+        return 'Preparing your order';
+      case 'out_for_delivery':
+        return 'Order on the way';
+      default:
+        return order.statusLabel;
+    }
+  }
+
+  String get _subtitle {
+    switch (order.status.toLowerCase()) {
+      case 'placed':
+        return order.hasDriver
+            ? '#${order.orderNumber} · Tap to track'
+            : '#${order.orderNumber} · Waiting for accept';
+      case 'preparing':
+        return '#${order.orderNumber} · Almost ready';
+      case 'out_for_delivery':
+        return '#${order.orderNumber} · Live tracking';
+      default:
+        return '#${order.orderNumber}';
+    }
+  }
+
+  IconData get _icon {
+    switch (order.status.toLowerCase()) {
+      case 'out_for_delivery':
+        return Icons.delivery_dining_rounded;
+      case 'preparing':
+        return Icons.icecream_rounded;
+      default:
+        return Icons.radar_rounded;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () async {
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => OrderTrackingScreen(order: order),
+            ),
+          );
+          onOpened();
+        },
+        child: Ink(
+          height: 58,
+          decoration: BoxDecoration(
+            color: const Color(0xFF1A1030),
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x40000000),
+                blurRadius: 16,
+                offset: Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.22),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(_icon, color: AppColors.primaryLight, size: 22),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.72),
+                          fontWeight: FontWeight.w600,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: const Text(
+                    'Track',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _CartBar extends StatelessWidget {
   const _CartBar({required this.visible});
 
@@ -154,7 +372,7 @@ class _CartBar extends StatelessWidget {
       selector: (state) => (state.itemCount, state.subtotal),
       builder: (context, selection) {
         final (count, subtotal) = selection;
-        if (!visible || count == 0) return const SizedBox.shrink();
+        if (!visible) return const SizedBox.shrink();
         final noun = count == 1 ? 'item' : 'items';
         return Container(
           decoration: BoxDecoration(

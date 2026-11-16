@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:sheetal_icecream/core/network/supabase_retry.dart';
 import 'package:sheetal_icecream/data/catalog/catalog_repository.dart';
 import 'package:sheetal_icecream/features/catalog/cubit/catalog_state.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -18,14 +19,21 @@ class CatalogCubit extends Cubit<CatalogState> {
             loading: _repository is SupabaseCatalogRepository,
           ),
         ) {
-    loadFromSupabase();
-    _subscribeWishlist();
+    // Stagger cold-start so auth + cart + catalog don't all TLS-handshake at once.
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      if (!isClosed) loadFromSupabase();
+    });
+    Future<void>.delayed(const Duration(milliseconds: 1200), () {
+      if (!isClosed) _subscribeWishlist();
+    });
     _listenAuth();
   }
 
   final CatalogRepository _repository;
   StreamSubscription<Set<int>>? _wishlistSubscription;
   StreamSubscription<AuthState>? _authSubscription;
+  Timer? _wishlistReconnect;
+  Timer? _catalogRetry;
 
   void _listenAuth() {
     if (!SupabaseGate.ready) return;
@@ -41,7 +49,8 @@ class CatalogCubit extends Cubit<CatalogState> {
 
   void _subscribeWishlist() {
     _wishlistSubscription?.cancel();
-    if (!SupabaseGate.ready) return;
+    _wishlistReconnect?.cancel();
+    if (!SupabaseGate.ready || isClosed) return;
     _wishlistSubscription = SupabaseService.instance.streamWishlist().listen((liveWishlist) {
       emit(state.copyWith(wishlist: liveWishlist));
       debugPrint('[Wishlist Realtime] Synced ${liveWishlist.length} wishlist items');
@@ -49,6 +58,9 @@ class CatalogCubit extends Cubit<CatalogState> {
       debugPrint('[Wishlist Realtime Error] $e');
       _wishlistSubscription?.cancel();
       _wishlistSubscription = null;
+      if (isTransientNetworkError(e) && !isClosed) {
+        _wishlistReconnect = Timer(const Duration(seconds: 3), _subscribeWishlist);
+      }
     });
   }
 
@@ -61,6 +73,7 @@ class CatalogCubit extends Cubit<CatalogState> {
     emit(state.copyWith(loading: true, error: null));
     try {
       await _repository.refresh();
+      if (isClosed) return;
       final segments = _repository.segments;
       final selected = segments.any((segment) => segment.name == state.selectedSegment)
           ? state.selectedSegment
@@ -78,21 +91,39 @@ class CatalogCubit extends Cubit<CatalogState> {
       );
     } on CatalogUnavailable catch (error) {
       debugPrint('[Catalog] $error');
-      emit(state.copyWith(loading: false, error: error.message));
+      if (!isClosed) emit(state.copyWith(loading: false, error: error.message));
     } catch (error, stack) {
       debugPrint('[Catalog] $error\n$stack');
-      emit(
-        state.copyWith(
-          loading: false,
-          error: 'Could not load ice creams from Supabase.',
-        ),
-      );
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            loading: false,
+            error: 'Could not load ice creams from Supabase.',
+          ),
+        );
+      }
+      // Keep trying quietly after cold-start TLS failures.
+      if (isTransientNetworkError(error) && !isClosed) {
+        _catalogRetry?.cancel();
+        _catalogRetry = Timer(const Duration(seconds: 4), () {
+          if (!isClosed && state.products.isEmpty) loadFromSupabase();
+        });
+      }
     }
 
     final liveWishlist = await SupabaseService.instance.fetchWishlist();
     if (liveWishlist.isNotEmpty && !isClosed) {
       emit(state.copyWith(wishlist: liveWishlist));
     }
+  }
+
+  @override
+  Future<void> close() {
+    _wishlistReconnect?.cancel();
+    _catalogRetry?.cancel();
+    _wishlistSubscription?.cancel();
+    _authSubscription?.cancel();
+    return super.close();
   }
 
   void selectCategory(String category) {
@@ -129,12 +160,5 @@ class CatalogCubit extends Cubit<CatalogState> {
 
   void selectSegment(String segment) {
     emit(state.copyWith(selectedSegment: segment));
-  }
-
-  @override
-  Future<void> close() {
-    _wishlistSubscription?.cancel();
-    _authSubscription?.cancel();
-    return super.close();
   }
 }
