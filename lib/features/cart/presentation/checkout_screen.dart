@@ -15,6 +15,7 @@ import 'package:sheetal_icecream/features/orders/presentation/order_tracking_scr
 import 'package:sheetal_icecream/features/shell/cubit/shell_cubit.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_state.dart';
 import 'package:sheetal_icecream/services/device_location.dart';
+import 'package:sheetal_icecream/services/razorpay_service.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
 
 class CheckoutScreen extends StatefulWidget {
@@ -203,6 +204,53 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         longitude: coords?.lng,
       );
 
+      // Blinkit-style prepaid: open Razorpay before confirming the order.
+      if (_payment == 'online') {
+        final pay = await RazorpayService.instance.payForOrder(
+          sheetalOrderId: customerOrder.id,
+          customerName: name,
+          customerPhone: phone,
+        );
+        if (!mounted) return;
+        if (!pay.success) {
+          setState(() => _submittingOrder = false);
+          final msg = pay.errorMessage ?? '';
+          final ambiguous = msg.toLowerCase().contains('something went wrong') ||
+              msg.toLowerCase().contains('try again later');
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                ambiguous
+                    ? 'Payment status is unclear. If money was deducted, '
+                        'check Orders in a minute — we auto-confirm from Razorpay.'
+                    : (msg.isEmpty
+                        ? 'Payment failed. You can try again from checkout.'
+                        : msg),
+              ),
+            ),
+          );
+          return;
+        }
+        // Refresh order so UI shows paid + placed.
+        final paid = await SupabaseService.instance.fetchOrderById(
+              customerOrder.id,
+            ) ??
+            customerOrder.copyWith(
+              status: 'placed',
+              paymentStatus: 'paid',
+            );
+        await SupabaseService.instance.clearCart();
+        if (!mounted) return;
+        context.read<OrdersCubit>().add(paid.toStoreOrder());
+        context.read<CartCubit>().clear();
+        setState(() => _submittingOrder = false);
+        if (!mounted) return;
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => OrderPlacedScreen(order: paid)),
+        );
+        return;
+      }
+
       if (!mounted) return;
       context.read<OrdersCubit>().add(customerOrder.toStoreOrder());
       context.read<CartCubit>().clear();
@@ -294,10 +342,22 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           ),
           const SizedBox(height: 8),
           _PayOption(
-            label: 'Online payment (simulated)',
+            label: 'Pay online (UPI / Card / Netbanking)',
             selected: _payment == 'online',
             onTap: () => setState(() => _payment = 'online'),
           ),
+          if (_payment == 'online') ...[
+            const SizedBox(height: 6),
+            const Text(
+              'You will pay securely via Razorpay. Partners are notified only after payment succeeds.',
+              style: TextStyle(
+                fontSize: 12,
+                color: AppColors.softMuted,
+                fontWeight: FontWeight.w600,
+                height: 1.35,
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           Container(
             padding: const EdgeInsets.all(14),

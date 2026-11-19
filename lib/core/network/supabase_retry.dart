@@ -13,7 +13,9 @@ bool isTransientNetworkError(Object error) {
       errStr.contains('Failed host lookup') ||
       errStr.contains('Network is unreachable') ||
       errStr.contains('Timed out') ||
-      errStr.contains('TimeoutException');
+      errStr.contains('TimeoutException') ||
+      errStr.contains('AuthRetryableFetchException') ||
+      errStr.contains('Connection prematurely closed');
 }
 
 /// Retries [action] with exponential backoff on transient network errors.

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:sheetal_icecream/core/network/supabase_retry.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
 
@@ -114,43 +115,65 @@ class _AuthBottomSheetState extends State<AuthBottomSheet> {
       _infoMessage = null;
     });
 
+    final signingUp = _isSignUp;
+
     try {
-      final supabase = Supabase.instance.client;
-      if (_isSignUp) {
-        final res = await supabase.auth.signUp(
-          email: email,
-          password: password,
-          data: _nameCtrl.text.trim().isNotEmpty
-              ? {'display_name': _nameCtrl.text.trim()}
-              : null,
-        );
-        if (res.user == null) {
-          throw const AuthException('Sign up failed. Please try again.');
-        }
-        if (res.session == null) {
-          if (!mounted) return;
-          setState(() {
-            _mode = _AuthMode.signIn;
-            _infoMessage =
-                'We sent a verification email to $email. Open it, then sign in.';
-            _passwordCtrl.clear();
-          });
-          return;
-        }
-      } else {
-        await supabase.auth.signInWithPassword(
-          email: email,
-          password: password,
+      if (!SupabaseGate.ready) {
+        throw const AuthException(
+          'Connection not ready. Please wait a moment and try again.',
         );
       }
 
-      if (mounted) {
+      final supabase = Supabase.instance.client;
+      var needsEmailVerification = false;
+
+      // Android often drops TLS on the first auth call — retry quietly.
+      await withSupabaseRetry(
+        () async {
+          if (signingUp) {
+            final res = await supabase.auth.signUp(
+              email: email,
+              password: password,
+              data: _nameCtrl.text.trim().isNotEmpty
+                  ? {'display_name': _nameCtrl.text.trim()}
+                  : null,
+            );
+            if (res.user == null) {
+              throw const AuthException('Sign up failed. Please try again.');
+            }
+            needsEmailVerification = res.session == null;
+            return;
+          }
+          await supabase.auth.signInWithPassword(
+            email: email,
+            password: password,
+          );
+        },
+        label: 'Auth',
+        maxAttempts: 5,
+      );
+
+      if (!mounted) return;
+
+      if (signingUp && needsEmailVerification) {
+        setState(() {
+          _mode = _AuthMode.signIn;
+          _infoMessage =
+              'We sent a verification email to $email. Open it, then sign in.';
+          _passwordCtrl.clear();
+        });
+        return;
+      }
+
+      if (SupabaseService.instance.isSignedIn) {
         Navigator.of(context).pop(true);
         widget.onSuccess?.call();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              _isSignUp ? 'Account created successfully!' : 'Signed in successfully!',
+              signingUp
+                  ? 'Account created successfully!'
+                  : 'Signed in successfully!',
             ),
             backgroundColor: AppColors.accent,
             behavior: SnackBarBehavior.floating,
@@ -158,12 +181,33 @@ class _AuthBottomSheetState extends State<AuthBottomSheet> {
         );
       }
     } on AuthException catch (e) {
-      if (mounted) setState(() => _errorMessage = e.message);
+      if (mounted) {
+        setState(() => _errorMessage = _friendlyAuthError(e.message));
+      }
     } catch (e) {
-      if (mounted) setState(() => _errorMessage = 'An unexpected error occurred: $e');
+      if (mounted) {
+        setState(() => _errorMessage = _friendlyAuthError(e.toString()));
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  String _friendlyAuthError(String raw) {
+    if (isTransientNetworkError(raw)) {
+      return 'Network hiccup while connecting. Please tap Sign In again.';
+    }
+    final cleaned = raw
+        .replaceFirst(RegExp(r'^Exception:\s*'), '')
+        .replaceFirst(RegExp(r'^AuthException\(message:\s*'), '')
+        .replaceFirst(RegExp(r',\s*statusCode:.*\)$'), '');
+    if (cleaned.toLowerCase().contains('invalid login')) {
+      return 'Incorrect email or password.';
+    }
+    if (cleaned.toLowerCase().contains('email not confirmed')) {
+      return 'Please verify your email, then sign in.';
+    }
+    return cleaned.length > 160 ? 'Sign in failed. Please try again.' : cleaned;
   }
 
   @override

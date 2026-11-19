@@ -406,9 +406,11 @@ class SupabaseService {
         'customer_name': customerName,
         'customer_phone': customerPhone,
         'delivery_address': addressText,
-        'status': 'placed',
+        // Online prepaid: hold as awaiting_payment until Razorpay verifies.
+        // COD: placed immediately and partners are notified.
+        'status': paymentMethod == 'online' ? 'awaiting_payment' : 'placed',
         'payment_method': paymentMethod,
-        'payment_status': paymentMethod == 'cod' ? 'pending' : 'paid',
+        'payment_status': 'pending',
         'subtotal': subtotal,
         'delivery_fee': deliveryFee,
         'handling_fee': handlingFee,
@@ -425,26 +427,53 @@ class SupabaseService {
         orderRes = await _client.from('orders').insert(orderPayload).select().single();
       } catch (error) {
         final message = error.toString();
-        final missingLocation = orderPayload.containsKey('delivery_lat') &&
-            (message.contains('delivery_lat') ||
-                message.contains('delivery_lng') ||
-                message.contains('PGRST204'));
-        if (!missingLocation) rethrow;
-        orderPayload.remove('delivery_lat');
-        orderPayload.remove('delivery_lng');
-        orderRes = await _client.from('orders').insert(orderPayload).select().single();
+        // Older DBs may not allow awaiting_payment — fall back to placed.
+        if (paymentMethod == 'online' &&
+            (message.contains('awaiting_payment') ||
+                message.contains('status') ||
+                message.contains('check'))) {
+          orderPayload['status'] = 'placed';
+          try {
+            orderRes =
+                await _client.from('orders').insert(orderPayload).select().single();
+          } catch (error2) {
+            final message2 = error2.toString();
+            final missingLocation = orderPayload.containsKey('delivery_lat') &&
+                (message2.contains('delivery_lat') ||
+                    message2.contains('delivery_lng') ||
+                    message2.contains('PGRST204'));
+            if (!missingLocation) rethrow;
+            orderPayload.remove('delivery_lat');
+            orderPayload.remove('delivery_lng');
+            orderRes =
+                await _client.from('orders').insert(orderPayload).select().single();
+          }
+        } else {
+          final missingLocation = orderPayload.containsKey('delivery_lat') &&
+              (message.contains('delivery_lat') ||
+                  message.contains('delivery_lng') ||
+                  message.contains('PGRST204'));
+          if (!missingLocation) rethrow;
+          orderPayload.remove('delivery_lat');
+          orderPayload.remove('delivery_lng');
+          orderRes =
+              await _client.from('orders').insert(orderPayload).select().single();
+        }
       }
 
       final orderId = orderRes['id']?.toString();
       if (orderId != null && orderId.isNotEmpty) {
         await _insertOrderItems(orderId: orderId, lines: lines);
-        // Fire-and-forget FCM to nearby online partners (Edge Function).
-        // DB trigger may also call this via pg_net / webhook when configured.
-        _notifyNearbyDrivers(orderId);
+        // Notify partners only for COD. Online waits until payment is paid.
+        if (paymentMethod != 'online') {
+          _notifyNearbyDrivers(orderId);
+        }
       }
 
-      // Clear remote cart after order placement
-      clearCart();
+      // Clear remote cart after successful COD place. Online clears after pay.
+      if (paymentMethod != 'online') {
+        clearCart();
+      }
 
       debugPrint(
         '[Order Success] Order $orderNumber placed with '
@@ -458,6 +487,110 @@ class SupabaseService {
       map['items'] = itemsPayload;
       return CustomerOrder.fromMap(map);
     });
+  }
+
+  /// Edge Function creates Razorpay order; returns public key_id (secret stays server-side).
+  Future<({
+    String keyId,
+    String razorpayOrderId,
+    int amountPaise,
+    String name,
+    String description,
+  })> createRazorpaySession({required String orderId}) async {
+    if (!SupabaseGate.ready) {
+      throw Exception('Supabase is not initialized');
+    }
+    try {
+      final res = await _client.functions.invoke(
+        'create-razorpay-order',
+        body: {'order_id': orderId},
+      );
+      final data = res.data;
+      if (data is! Map) {
+        throw Exception('Could not start online payment');
+      }
+      final map = Map<String, dynamic>.from(data);
+      if (map['ok'] != true) {
+        throw Exception(_friendlyPaymentError(map['error']?.toString()));
+      }
+      final keyId = map['key_id']?.toString() ?? '';
+      final rpOrder = map['razorpay_order_id']?.toString() ?? '';
+      final amount = map['amount'];
+      if (keyId.isEmpty || rpOrder.isEmpty || amount is! num) {
+        throw Exception('Invalid payment session from server');
+      }
+      return (
+        keyId: keyId,
+        razorpayOrderId: rpOrder,
+        amountPaise: amount.toInt(),
+        name: map['name']?.toString() ?? 'Sheetal Ice Cream',
+        description: map['description']?.toString() ?? 'Order',
+      );
+    } catch (e) {
+      throw Exception(_friendlyPaymentError(e.toString()));
+    }
+  }
+
+  String _friendlyPaymentError(String? raw) {
+    final text = (raw ?? '').toLowerCase();
+    if (text.contains('razorpay_key') || text.contains('secrets missing')) {
+      return 'Online payment is not configured yet. '
+          'Ask admin to set RAZORPAY secrets in Supabase Edge Functions.';
+    }
+    if (text.contains('function not found') || text.contains('404')) {
+      return 'Payment service is not deployed. '
+          'Deploy create-razorpay-order Edge Function.';
+    }
+    if (text.contains('unauthorized') || text.contains('401')) {
+      return 'Please sign in again, then retry online payment.';
+    }
+    if (isTransientNetworkError(raw ?? '')) {
+      return 'Network issue while starting payment. Please try again.';
+    }
+    final cleaned = (raw ?? 'Payment init failed')
+        .replaceFirst(RegExp(r'^Exception:\s*'), '')
+        .replaceFirst(RegExp(r'^FunctionsHttpException\([^)]*\)\s*'), '');
+    if (cleaned.contains('RAZORPAY_KEY')) {
+      return 'Online payment is not configured yet. '
+          'Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Supabase secrets.';
+    }
+    return cleaned.length > 180 ? 'Could not start online payment.' : cleaned;
+  }
+
+  /// Verifies signature on server and sets payment_status paid / failed.
+  /// Returns true when the order ends up **paid** (including Razorpay reconcile).
+  Future<bool> verifyRazorpayPayment({
+    required String orderId,
+    required bool success,
+    String? razorpayOrderId,
+    String? razorpayPaymentId,
+    String? razorpaySignature,
+    String? failReason,
+    bool reconcile = false,
+  }) async {
+    if (!SupabaseGate.ready) return false;
+    try {
+      final res = await _client.functions.invoke(
+        'verify-razorpay-payment',
+        body: {
+          'order_id': orderId,
+          'success': success,
+          'reconcile': reconcile,
+          if (razorpayOrderId != null) 'razorpay_order_id': razorpayOrderId,
+          if (razorpayPaymentId != null) 'razorpay_payment_id': razorpayPaymentId,
+          if (razorpaySignature != null) 'razorpay_signature': razorpaySignature,
+          if (failReason != null) 'fail_reason': failReason,
+        },
+      );
+      final data = res.data;
+      if (data is Map) {
+        return data['payment_status']?.toString() == 'paid';
+      }
+      return false;
+    } catch (e) {
+      debugPrint('[Razorpay] verify failed: $e');
+      return false;
+    }
   }
 
   /// Asks Supabase Edge Function to push FCM to nearby online drivers.
@@ -666,6 +799,63 @@ class SupabaseService {
       cancelReason: null,
       secondsRemaining: remaining,
     );
+  }
+
+  /// Live partner pin for an order (RPC → order mirror → drivers table).
+  Future<({double lat, double lng, String? name, String? phone})?>
+      fetchOrderLiveLocation(String orderId, {String? driverId}) async {
+    if (!SupabaseGate.ready || orderId.isEmpty) return null;
+
+    // 1) Secure RPC (bypasses drivers RLS for the order owner).
+    try {
+      final res = await _client.rpc(
+        'get_order_live_location',
+        params: {'p_order_id': orderId},
+      );
+      if (res is Map) {
+        final map = Map<String, dynamic>.from(res);
+        if (map['has_location'] == true &&
+            map['lat'] is num &&
+            map['lng'] is num) {
+          return (
+            lat: (map['lat'] as num).toDouble(),
+            lng: (map['lng'] as num).toDouble(),
+            name: map['driver_name']?.toString(),
+            phone: map['driver_phone']?.toString(),
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('[Track] get_order_live_location RPC: $e');
+    }
+
+    // 2) Mirrored columns on orders (customer can always read own order).
+    try {
+      final row = await _client
+          .from('orders')
+          .select('driver_lat, driver_lng, driver_id')
+          .eq('id', orderId)
+          .maybeSingle();
+      if (row != null) {
+        final lat = row['driver_lat'];
+        final lng = row['driver_lng'];
+        if (lat is num && lng is num) {
+          return (
+            lat: lat.toDouble(),
+            lng: lng.toDouble(),
+            name: null,
+            phone: null,
+          );
+        }
+        driverId ??= row['driver_id']?.toString();
+      }
+    } catch (e) {
+      debugPrint('[Track] order mirror location failed: $e');
+    }
+
+    // 3) Direct drivers read (needs customer_live_tracking.sql RLS).
+    if (driverId == null || driverId.isEmpty) return null;
+    return fetchDriverLocation(driverId);
   }
 
   /// Live coordinates for the partner assigned to [driverId].

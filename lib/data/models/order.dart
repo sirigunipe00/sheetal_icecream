@@ -84,12 +84,19 @@ class CustomerOrder {
     this.driverId,
     this.deliveryLat,
     this.deliveryLng,
+    this.driverLat,
+    this.driverLng,
     this.cancelReason,
     this.partnerDeadlineAt,
     this.partnerSearchRounds = 0,
   });
 
-  static const activeStatuses = {'placed', 'preparing', 'out_for_delivery'};
+  static const activeStatuses = {
+    'awaiting_payment',
+    'placed',
+    'preparing',
+    'out_for_delivery',
+  };
 
   /// Seconds before we expand search / rebroadcast.
   static const partnerExpandAfterSeconds = 120;
@@ -117,6 +124,9 @@ class CustomerOrder {
   final String? driverId;
   final double? deliveryLat;
   final double? deliveryLng;
+  /// Mirrored live partner GPS (from drivers → orders).
+  final double? driverLat;
+  final double? driverLng;
   final String? cancelReason;
   final DateTime? partnerDeadlineAt;
   final int partnerSearchRounds;
@@ -124,6 +134,8 @@ class CustomerOrder {
   bool get isActive => activeStatuses.contains(status.toLowerCase());
 
   bool get hasDriver => driverId != null && driverId!.isNotEmpty;
+
+  bool get hasDriverLocation => driverLat != null && driverLng != null;
 
   bool get canTrackLive =>
       isActive && (hasDriver || status.toLowerCase() == 'out_for_delivery');
@@ -163,9 +175,12 @@ class CustomerOrder {
 
   CustomerOrder copyWith({
     String? status,
+    String? paymentStatus,
     String? driverId,
     double? deliveryLat,
     double? deliveryLng,
+    double? driverLat,
+    double? driverLng,
     List<CustomerOrderItem>? items,
     String? cancelReason,
     DateTime? partnerDeadlineAt,
@@ -177,7 +192,7 @@ class CustomerOrder {
       userId: userId,
       status: status ?? this.status,
       paymentMethod: paymentMethod,
-      paymentStatus: paymentStatus,
+      paymentStatus: paymentStatus ?? this.paymentStatus,
       subtotal: subtotal,
       deliveryFee: deliveryFee,
       handlingFee: handlingFee,
@@ -192,6 +207,8 @@ class CustomerOrder {
       driverId: driverId ?? this.driverId,
       deliveryLat: deliveryLat ?? this.deliveryLat,
       deliveryLng: deliveryLng ?? this.deliveryLng,
+      driverLat: driverLat ?? this.driverLat,
+      driverLng: driverLng ?? this.driverLng,
       cancelReason: cancelReason ?? this.cancelReason,
       partnerDeadlineAt: partnerDeadlineAt ?? this.partnerDeadlineAt,
       partnerSearchRounds: partnerSearchRounds ?? this.partnerSearchRounds,
@@ -247,6 +264,8 @@ class CustomerOrder {
       driverId: driverId,
       deliveryLat: _asDouble(map['delivery_lat']),
       deliveryLng: _asDouble(map['delivery_lng']),
+      driverLat: _asDouble(map['driver_lat']),
+      driverLng: _asDouble(map['driver_lng']),
       cancelReason: map['cancel_reason']?.toString(),
       partnerDeadlineAt: _parseTimestamp(map['partner_deadline_at']),
       partnerSearchRounds: map['partner_search_rounds'] is num
@@ -298,6 +317,8 @@ class CustomerOrder {
 
   String get statusLabel {
     switch (status.toLowerCase()) {
+      case 'awaiting_payment':
+        return 'Awaiting Payment';
       case 'placed':
         return 'Order Placed';
       case 'preparing':
@@ -315,6 +336,8 @@ class CustomerOrder {
 
   Color get statusColor {
     switch (status.toLowerCase()) {
+      case 'awaiting_payment':
+        return const Color(0xFF0F766E); // Teal
       case 'placed':
         return const Color(0xFF2563EB); // Vibrant Blue
       case 'preparing':
@@ -327,6 +350,18 @@ class CustomerOrder {
         return const Color(0xFFDC2626); // Red
       default:
         return Colors.grey;
+    }
+  }
+
+  String get paymentStatusLabel {
+    switch (paymentStatus.toLowerCase()) {
+      case 'paid':
+        return 'Paid';
+      case 'failed':
+        return 'Failed';
+      case 'pending':
+      default:
+        return paymentMethod == 'cod' ? 'Pay on delivery' : 'Payment pending';
     }
   }
 

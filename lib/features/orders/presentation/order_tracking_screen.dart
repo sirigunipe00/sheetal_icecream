@@ -134,13 +134,17 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
 
   void _startPolling() {
     _pollTimer?.cancel();
-    // Partner writes GPS often; also tick partner-search / auto-cancel.
-    _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+    // Fast poll while out for delivery so the scooter pin keeps moving.
+    final interval = _order.status.toLowerCase() == 'out_for_delivery'
+        ? const Duration(seconds: 2)
+        : const Duration(seconds: 3);
+    _pollTimer = Timer.periodic(interval, (_) async {
       if (!mounted) return;
       await _refreshOrder(silent: true);
       if (_order.isWaitingForPartner) {
         await _runPartnerSearch();
-      } else if (_order.hasDriver) {
+      } else if (_order.hasDriver ||
+          _order.status.toLowerCase() == 'out_for_delivery') {
         await _refreshDriver();
       }
     });
@@ -204,16 +208,19 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
             final prevDriver = _order.driverId;
             await _refreshOrder(silent: true);
             if (!mounted) return;
+            // Order row may carry mirrored driver_lat/lng — refresh pin.
+            await _refreshDriver();
             final nextDriver = _order.driverId;
             if (nextDriver != null &&
                 nextDriver.isNotEmpty &&
                 nextDriver != prevDriver) {
-              await _refreshDriver();
               _watchDriver(nextDriver);
               _fitRoute();
             }
             if (!_order.isActive) {
               _pollTimer?.cancel();
+            } else if (_order.status.toLowerCase() == 'out_for_delivery') {
+              _startPolling(); // switch to 2s interval
             }
           },
         )
@@ -264,6 +271,10 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
         deliveryLng: fresh.deliveryLng ?? _order.deliveryLng,
       );
     });
+    // Apply mirrored GPS from the order row immediately (no drivers RLS needed).
+    if (fresh.hasDriverLocation) {
+      _applyDriverPoint(LatLng(fresh.driverLat!, fresh.driverLng!));
+    }
     if (fresh.hasDriver && fresh.driverId != prevDriver) {
       await _refreshDriver();
       _watchDriver(fresh.driverId!);
@@ -272,15 +283,22 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   }
 
   Future<void> _refreshDriver() async {
-    final id = _order.driverId;
-    if (id == null || id.isEmpty) return;
     if (mounted && _driverPoint == null) {
       setState(() => _loadingDriver = true);
     }
-    final loc = await SupabaseService.instance.fetchDriverLocation(id);
+    final loc = await SupabaseService.instance.fetchOrderLiveLocation(
+      _order.id,
+      driverId: _order.driverId,
+    );
     if (!mounted) return;
     setState(() => _loadingDriver = false);
-    if (loc == null) return;
+    if (loc == null) {
+      // Fallback: mirrored fields already on the order model.
+      if (_order.hasDriverLocation) {
+        _applyDriverPoint(LatLng(_order.driverLat!, _order.driverLng!));
+      }
+      return;
+    }
     _applyDriverPoint(
       LatLng(loc.lat, loc.lng),
       name: loc.name,
