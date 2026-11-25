@@ -47,6 +47,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const orderId = String(body.order_id ?? "").trim();
     const success = body.success === true;
+    const reconcile = body.reconcile === true;
     let razorpayOrderId = String(body.razorpay_order_id ?? "").trim();
     let razorpayPaymentId = String(body.razorpay_payment_id ?? "").trim();
     const razorpaySignature = String(body.razorpay_signature ?? "").trim();
@@ -81,9 +82,25 @@ Deno.serve(async (req) => {
 
     // ---- Client reported failure: reconcile with Razorpay before cancel ----
     if (!success) {
-      const captured = razorpayOrderId
+      // UPI capture can lag a few seconds after the SDK error dialog.
+      let captured = razorpayOrderId
         ? await findCapturedPayment(authBasic, razorpayOrderId)
         : null;
+      if (!captured && razorpayOrderId) {
+        await sleep(1500);
+        captured = await findCapturedPayment(authBasic, razorpayOrderId);
+      }
+      if (!captured && razorpayPaymentId) {
+        const payment = await fetchPayment(authBasic, razorpayPaymentId);
+        const status = String(payment?.status ?? "");
+        if (status === "captured" || status === "authorized") {
+          captured = {
+            id: razorpayPaymentId,
+            order_id: String(payment?.order_id ?? razorpayOrderId),
+            status,
+          };
+        }
+      }
 
       if (captured) {
         await markOrderPaid(admin, supabaseUrl, serviceKey, {
@@ -98,6 +115,17 @@ Deno.serve(async (req) => {
           status: "placed",
           reconciled: true,
           razorpay_payment_id: captured.id,
+        });
+      }
+
+      // Soft reconcile: keep order awaiting payment so client can retry.
+      // Hard cancel only when client explicitly gives up (reconcile=false).
+      if (reconcile) {
+        return json({
+          ok: false,
+          payment_status: "pending",
+          needs_retry: true,
+          status: order.status,
         });
       }
 
@@ -127,7 +155,6 @@ Deno.serve(async (req) => {
 
     // ---- Success path ----
     if (!razorpayOrderId || !razorpayPaymentId) {
-      // Try reconcile by stored Razorpay order id.
       const captured = razorpayOrderId
         ? await findCapturedPayment(authBasic, razorpayOrderId)
         : null;
@@ -146,7 +173,12 @@ Deno.serve(async (req) => {
           razorpay_payment_id: captured.id,
         });
       }
-      return json({ error: "Missing Razorpay payment fields" }, 400);
+      return json({
+        ok: false,
+        error: "Missing Razorpay payment fields",
+        payment_status: "pending",
+        needs_retry: true,
+      }, 400);
     }
 
     const expected = order.razorpay_order_id
@@ -164,27 +196,50 @@ Deno.serve(async (req) => {
 
     if (!signatureOk) {
       // Fallback: confirm capture directly from Razorpay (handles empty/missing SDK signature).
-      const payment = await fetchPayment(authBasic, razorpayPaymentId);
-      const status = String(payment?.status ?? "");
-      const payOrderId = String(payment?.order_id ?? "");
-      const captured =
+      let payment = await fetchPayment(authBasic, razorpayPaymentId);
+      let status = String(payment?.status ?? "");
+      let payOrderId = String(payment?.order_id ?? "");
+      let captured =
         (status === "captured" || status === "authorized") &&
         (!expected || payOrderId === expected || payOrderId === razorpayOrderId);
 
       if (!captured) {
-        await admin
-          .from("orders")
-          .update({
-            payment_status: "failed",
-            status: "cancelled",
-            cancel_reason: "signature_or_capture_mismatch",
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", orderId);
+        await sleep(1500);
+        payment = await fetchPayment(authBasic, razorpayPaymentId);
+        status = String(payment?.status ?? "");
+        payOrderId = String(payment?.order_id ?? "");
+        captured =
+          (status === "captured" || status === "authorized") &&
+          (!expected || payOrderId === expected || payOrderId === razorpayOrderId);
+      }
 
+      if (!captured) {
+        const listed = await findCapturedPayment(authBasic, razorpayOrderId);
+        if (listed) {
+          await markOrderPaid(admin, supabaseUrl, serviceKey, {
+            orderId,
+            razorpayOrderId: listed.order_id || razorpayOrderId,
+            razorpayPaymentId: listed.id,
+            razorpaySignature: razorpaySignature || null,
+          });
+          return json({
+            ok: true,
+            payment_status: "paid",
+            status: "placed",
+            reconciled: true,
+            razorpay_payment_id: listed.id,
+          });
+        }
+
+        // Do NOT cancel — money may still settle; client retries.
         return json(
-          { error: "Payment could not be verified", payment_status: "failed" },
-          400,
+          {
+            ok: false,
+            error: "Payment not captured yet",
+            payment_status: "pending",
+            needs_retry: true,
+          },
+          409,
         );
       }
     }
@@ -230,7 +285,8 @@ async function markOrderPaid(
       cancel_reason: null,
       updated_at: new Date().toISOString(),
     })
-    .eq("id", args.orderId);
+    .eq("id", args.orderId)
+    .neq("payment_status", "paid");
 
   if (updErr) throw new Error(updErr.message);
 
@@ -333,6 +389,10 @@ function timingSafeEqual(a: string, b: string): boolean {
     out |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
   return out === 0;
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function json(body: unknown, status = 200) {

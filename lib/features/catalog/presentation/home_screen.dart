@@ -108,6 +108,15 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
+          // DB load timer — how long catalog fetch takes from Supabase
+          SliverToBoxAdapter(
+            child: _DbLoadTimer(
+              loading: catalog.loading,
+              loadStartedAt: catalog.loadStartedAt,
+              lastLoadMs: catalog.lastLoadMs,
+            ),
+          ),
+
           // 2. Search Bar with category selection option when a category is selected
           SliverToBoxAdapter(
             child: _SearchBar(
@@ -1605,6 +1614,124 @@ class _SectionTitle extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _DbLoadTimer extends StatefulWidget {
+  const _DbLoadTimer({
+    required this.loading,
+    this.loadStartedAt,
+    this.lastLoadMs,
+  });
+
+  final bool loading;
+  final DateTime? loadStartedAt;
+  final int? lastLoadMs;
+
+  @override
+  State<_DbLoadTimer> createState() => _DbLoadTimerState();
+}
+
+class _DbLoadTimerState extends State<_DbLoadTimer> {
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTick();
+  }
+
+  @override
+  void didUpdateWidget(covariant _DbLoadTimer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncTick();
+  }
+
+  void _syncTick() {
+    _tick?.cancel();
+    if (widget.loading && widget.loadStartedAt != null) {
+      _tick = Timer.periodic(const Duration(milliseconds: 100), (_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  String _formatMs(int ms) {
+    if (ms < 1000) return '${ms}ms';
+    return '${(ms / 1000).toStringAsFixed(1)}s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final loading = widget.loading;
+    final started = widget.loadStartedAt;
+    final lastMs = widget.lastLoadMs;
+
+    if (!loading && lastMs == null) return const SizedBox.shrink();
+
+    final String label;
+    final Color bg;
+    final Color fg;
+
+    if (loading && started != null) {
+      final ms = DateTime.now().difference(started).inMilliseconds;
+      label = 'Loading DB… ${_formatMs(ms)}';
+      bg = AppColors.primary.withValues(alpha: 0.12);
+      fg = AppColors.primary;
+    } else if (lastMs != null) {
+      label = 'DB loaded in ${_formatMs(lastMs)}';
+      bg = const Color(0xFFE8F5E9);
+      fg = const Color(0xFF2E7D32);
+    } else {
+      return const SizedBox.shrink();
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (loading) ...[
+                SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: fg,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ] else ...[
+                Icon(Icons.timer_outlined, size: 14, color: fg),
+                const SizedBox(width: 5),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

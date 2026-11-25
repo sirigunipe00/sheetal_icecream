@@ -143,6 +143,12 @@ class CustomerOrder {
   bool get isWaitingForPartner =>
       status.toLowerCase() == 'placed' && !hasDriver;
 
+  /// Customer may cancel until the partner marks the order picked up.
+  bool get canCancelBeforePickup {
+    final s = status.toLowerCase();
+    return s == 'awaiting_payment' || s == 'placed' || s == 'preparing';
+  }
+
   bool get cancelledNoDriver =>
       status.toLowerCase() == 'cancelled' &&
       (cancelReason == 'no_driver_available' ||

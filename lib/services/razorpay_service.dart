@@ -62,17 +62,17 @@ class RazorpayService {
 
     if (!checkout.success) {
       // Android often shows "Something went wrong" even after UPI success.
-      // Reconcile with Razorpay before cancelling the Sheetal order.
-      final recovered = await SupabaseService.instance.verifyRazorpayPayment(
+      // Wait briefly, then reconcile with retries before giving up.
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      final recovered = await SupabaseService.instance.reconcileRazorpayPayment(
         orderId: sheetalOrderId,
-        success: false,
         razorpayOrderId: session.razorpayOrderId,
+        razorpayPaymentId: checkout.paymentId,
         failReason: checkout.errorMessage ?? 'payment_cancelled',
-        reconcile: true,
       );
       if (recovered) {
         return RazorpayCheckoutResult.ok(
-          paymentId: 'reconciled',
+          paymentId: checkout.paymentId ?? 'reconciled',
           orderId: session.razorpayOrderId,
           signature: '',
         );
@@ -80,7 +80,7 @@ class RazorpayService {
       return checkout;
     }
 
-    final verified = await SupabaseService.instance.verifyRazorpayPayment(
+    var verified = await SupabaseService.instance.verifyRazorpayPayment(
       orderId: sheetalOrderId,
       success: true,
       razorpayOrderId: checkout.orderId ?? session.razorpayOrderId,
@@ -89,27 +89,21 @@ class RazorpayService {
     );
 
     if (!verified) {
-      // Last chance: ask server to pull capture status from Razorpay.
-      final recovered = await SupabaseService.instance.verifyRazorpayPayment(
+      verified = await SupabaseService.instance.reconcileRazorpayPayment(
         orderId: sheetalOrderId,
-        success: false,
         razorpayOrderId: session.razorpayOrderId,
         razorpayPaymentId: checkout.paymentId,
         failReason: 'client_verify_failed',
-        reconcile: true,
-      );
-      if (recovered) {
-        return RazorpayCheckoutResult.ok(
-          paymentId: checkout.paymentId ?? 'reconciled',
-          orderId: session.razorpayOrderId,
-          signature: checkout.signature ?? '',
-        );
-      }
-      return RazorpayCheckoutResult.fail(
-        'Payment received but confirmation failed. '
-        'If money was deducted, it will reflect on the order shortly.',
       );
     }
+
+    if (!verified) {
+      return RazorpayCheckoutResult.fail(
+        'Payment received but confirmation failed. '
+        'If money was deducted, open Orders in a minute — we confirm from Razorpay.',
+      );
+    }
+
     return checkout;
   }
 
@@ -165,7 +159,8 @@ class RazorpayService {
 
     // Razorpay Android expects 10-digit contact without +91.
     final digits = customerPhone.replaceAll(RegExp(r'\D'), '');
-    final contact = digits.length > 10 ? digits.substring(digits.length - 10) : digits;
+    final contact =
+        digits.length > 10 ? digits.substring(digits.length - 10) : digits;
 
     try {
       razorpay.open({
@@ -196,7 +191,7 @@ class RazorpayService {
       return result;
     } finally {
       // Delay clear so late Android callbacks are not dropped mid-frame.
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await Future<void>.delayed(const Duration(milliseconds: 400));
       razorpay.clear();
     }
   }

@@ -66,14 +66,23 @@ class CatalogCubit extends Cubit<CatalogState> {
 
   Future<void> loadFromSupabase() async {
     if (_repository is! SupabaseCatalogRepository) {
-      emit(state.copyWith(loading: false, error: null));
+      emit(state.copyWith(loading: false, error: null, clearLoadStartedAt: true));
       return;
     }
 
-    emit(state.copyWith(loading: true, error: null));
+    final startedAt = DateTime.now();
+    emit(
+      state.copyWith(
+        loading: true,
+        error: null,
+        loadStartedAt: startedAt,
+      ),
+    );
     try {
       await _repository.refresh();
       if (isClosed) return;
+      final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+      debugPrint('[Catalog] Loaded in ${elapsedMs}ms');
       final segments = _repository.segments;
       final selected = segments.any((segment) => segment.name == state.selectedSegment)
           ? state.selectedSegment
@@ -87,18 +96,33 @@ class CatalogCubit extends Cubit<CatalogState> {
           selectedSegment: selected,
           loading: false,
           error: null,
+          clearLoadStartedAt: true,
+          lastLoadMs: elapsedMs,
         ),
       );
     } on CatalogUnavailable catch (error) {
       debugPrint('[Catalog] $error');
-      if (!isClosed) emit(state.copyWith(loading: false, error: error.message));
+      if (!isClosed) {
+        final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+        emit(
+          state.copyWith(
+            loading: false,
+            error: error.message,
+            clearLoadStartedAt: true,
+            lastLoadMs: elapsedMs,
+          ),
+        );
+      }
     } catch (error, stack) {
       debugPrint('[Catalog] $error\n$stack');
       if (!isClosed) {
+        final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
         emit(
           state.copyWith(
             loading: false,
             error: 'Could not load ice creams from Supabase.',
+            clearLoadStartedAt: true,
+            lastLoadMs: elapsedMs,
           ),
         );
       }

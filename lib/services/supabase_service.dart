@@ -582,14 +582,126 @@ class SupabaseService {
           if (failReason != null) 'fail_reason': failReason,
         },
       );
-      final data = res.data;
-      if (data is Map) {
-        return data['payment_status']?.toString() == 'paid';
-      }
-      return false;
+      if (_paymentPaidFromResponse(res.data)) return true;
     } catch (e) {
       debugPrint('[Razorpay] verify failed: $e');
-      return false;
+      // Non-2xx still may include paid / needs_retry in the body.
+      final details = _mapFromDynamic(e);
+      if (_paymentPaidFromResponse(details)) return true;
+    }
+
+    // Last resort: order row may already be marked paid by a prior attempt.
+    final order = await fetchOrderById(orderId);
+    return order?.paymentStatus.toLowerCase() == 'paid';
+  }
+
+  /// Soft reconcile with retries (UPI capture can lag behind the SDK dialog).
+  Future<bool> reconcileRazorpayPayment({
+    required String orderId,
+    String? razorpayOrderId,
+    String? razorpayPaymentId,
+    String? failReason,
+    int attempts = 4,
+  }) async {
+    for (var i = 0; i < attempts; i++) {
+      if (i > 0) {
+        await Future<void>.delayed(Duration(milliseconds: 1200 * i));
+      }
+      final paid = await verifyRazorpayPayment(
+        orderId: orderId,
+        success: false,
+        razorpayOrderId: razorpayOrderId,
+        razorpayPaymentId: razorpayPaymentId,
+        failReason: failReason ?? 'reconcile',
+        reconcile: true,
+      );
+      if (paid) return true;
+      final order = await fetchOrderById(orderId);
+      if (order?.paymentStatus.toLowerCase() == 'paid') return true;
+    }
+    return false;
+  }
+
+  bool _paymentPaidFromResponse(dynamic data) {
+    final map = _mapFromDynamic(data);
+    if (map == null) return false;
+    return map['payment_status']?.toString() == 'paid' ||
+        (map['ok'] == true && map['already'] == true);
+  }
+
+  Map<String, dynamic>? _mapFromDynamic(dynamic data) {
+    if (data is Map<String, dynamic>) return data;
+    if (data is Map) return Map<String, dynamic>.from(data);
+    try {
+      final details = (data as dynamic).details;
+      if (details is Map) return Map<String, dynamic>.from(details);
+    } catch (_) {}
+    return null;
+  }
+
+  /// Customer cancels before pickup (placed / preparing / awaiting_payment).
+  Future<CustomerOrder> cancelCustomerOrder(
+    String orderId, {
+    String reason = 'cancelled_by_customer',
+  }) async {
+    if (!SupabaseGate.ready) {
+      throw Exception('Supabase is not initialized');
+    }
+    try {
+      final data = await _client.rpc(
+        'cancel_customer_order',
+        params: {
+          'p_order_id': orderId,
+          'p_reason': reason,
+        },
+      );
+      debugPrint('[Cancel] RPC response type=${data.runtimeType} data=$data');
+
+      CustomerOrder? parsed;
+      if (data is Map) {
+        parsed = CustomerOrder.fromMap(Map<String, dynamic>.from(data));
+      } else if (data is List && data.isNotEmpty && data.first is Map) {
+        parsed = CustomerOrder.fromMap(
+          Map<String, dynamic>.from(data.first as Map),
+        );
+      }
+
+      // Always re-read so UI matches DB even if RPC payload is odd.
+      final refreshed = await fetchOrderById(orderId);
+      if (refreshed != null &&
+          refreshed.status.toLowerCase() == 'cancelled') {
+        return refreshed;
+      }
+      if (parsed != null && parsed.status.toLowerCase() == 'cancelled') {
+        return parsed;
+      }
+      if (refreshed != null) {
+        throw Exception(
+          'Cancel did not complete (status: ${refreshed.status}). Try again.',
+        );
+      }
+      throw Exception('Could not cancel order');
+    } catch (e) {
+      debugPrint('[Cancel] failed: $e');
+      final text = e.toString().toLowerCase();
+      if (text.contains('pgrst202') ||
+          text.contains('could not find the function') ||
+          text.contains('schema cache')) {
+        throw Exception(
+          'Cancel is not set up on the server yet. Ask admin to run '
+          'supabase/customer_cancel_order.sql in Supabase.',
+        );
+      }
+      if (text.contains('already picked up')) {
+        throw Exception('Order already picked up and cannot be cancelled.');
+      }
+      if (text.contains('cannot be cancelled')) {
+        throw Exception('This order cannot be cancelled right now.');
+      }
+      if (text.contains('please log in') || text.contains('28000')) {
+        throw Exception('Please sign in again, then cancel the order.');
+      }
+      rethrow;
     }
   }
 
@@ -801,10 +913,16 @@ class SupabaseService {
     );
   }
 
-  /// Live partner pin for an order (RPC → order mirror → drivers table).
-  Future<({double lat, double lng, String? name, String? phone})?>
+  /// Live partner pin + contact for an order (RPC → order mirror → drivers table).
+  /// [lat]/[lng] may be null when the partner is assigned but GPS is not ready yet.
+  Future<({double? lat, double? lng, String? name, String? phone})?>
       fetchOrderLiveLocation(String orderId, {String? driverId}) async {
     if (!SupabaseGate.ready || orderId.isEmpty) return null;
+
+    String? name;
+    String? phone;
+    double? lat;
+    double? lng;
 
     // 1) Secure RPC (bypasses drivers RLS for the order owner).
     try {
@@ -814,15 +932,16 @@ class SupabaseService {
       );
       if (res is Map) {
         final map = Map<String, dynamic>.from(res);
-        if (map['has_location'] == true &&
-            map['lat'] is num &&
-            map['lng'] is num) {
-          return (
-            lat: (map['lat'] as num).toDouble(),
-            lng: (map['lng'] as num).toDouble(),
-            name: map['driver_name']?.toString(),
-            phone: map['driver_phone']?.toString(),
-          );
+        name = map['driver_name']?.toString();
+        phone = map['driver_phone']?.toString();
+        if (map['lat'] is num && map['lng'] is num) {
+          lat = (map['lat'] as num).toDouble();
+          lng = (map['lng'] as num).toDouble();
+        }
+        driverId ??= map['driver_id']?.toString();
+        if ((name != null && name.isNotEmpty) ||
+            (lat != null && lng != null)) {
+          return (lat: lat, lng: lng, name: name, phone: phone);
         }
       }
     } catch (e) {
@@ -837,15 +956,11 @@ class SupabaseService {
           .eq('id', orderId)
           .maybeSingle();
       if (row != null) {
-        final lat = row['driver_lat'];
-        final lng = row['driver_lng'];
-        if (lat is num && lng is num) {
-          return (
-            lat: lat.toDouble(),
-            lng: lng.toDouble(),
-            name: null,
-            phone: null,
-          );
+        final rowLat = row['driver_lat'];
+        final rowLng = row['driver_lng'];
+        if (rowLat is num && rowLng is num) {
+          lat ??= rowLat.toDouble();
+          lng ??= rowLng.toDouble();
         }
         driverId ??= row['driver_id']?.toString();
       }
@@ -854,8 +969,57 @@ class SupabaseService {
     }
 
     // 3) Direct drivers read (needs customer_live_tracking.sql RLS).
-    if (driverId == null || driverId.isEmpty) return null;
-    return fetchDriverLocation(driverId);
+    if (driverId != null && driverId.isNotEmpty) {
+      final direct = await fetchDriverLocation(driverId);
+      if (direct != null) {
+        return (
+          lat: lat ?? direct.lat,
+          lng: lng ?? direct.lng,
+          name: name ?? direct.name,
+          phone: phone ?? direct.phone,
+        );
+      }
+      final contact = await fetchDriverContact(driverId);
+      if (contact != null) {
+        return (
+          lat: lat,
+          lng: lng,
+          name: name ?? contact.name,
+          phone: phone ?? contact.phone,
+        );
+      }
+    }
+
+    if (lat != null && lng != null) {
+      return (lat: lat, lng: lng, name: name, phone: phone);
+    }
+    if ((name != null && name.isNotEmpty) ||
+        (phone != null && phone.isNotEmpty)) {
+      return (lat: lat, lng: lng, name: name, phone: phone);
+    }
+    return null;
+  }
+
+  /// Partner name/phone only (when GPS is missing).
+  Future<({String? name, String? phone})?> fetchDriverContact(
+    String driverId,
+  ) async {
+    if (!SupabaseGate.ready || driverId.isEmpty) return null;
+    try {
+      final row = await _client
+          .from('drivers')
+          .select('full_name, phone')
+          .eq('id', driverId)
+          .maybeSingle();
+      if (row == null) return null;
+      return (
+        name: row['full_name']?.toString(),
+        phone: row['phone']?.toString(),
+      );
+    } catch (e) {
+      debugPrint('[Track] fetchDriverContact failed: $e');
+      return null;
+    }
   }
 
   /// Live coordinates for the partner assigned to [driverId].

@@ -16,6 +16,8 @@ class CatalogState extends Equatable {
     this.openedCategory,
     this.loading = false,
     this.error,
+    this.loadStartedAt,
+    this.lastLoadMs,
   });
 
   final List<Product> products;
@@ -32,6 +34,12 @@ class CatalogState extends Equatable {
   final String? openedCategory;
   final bool loading;
   final String? error;
+
+  /// When the current Supabase catalog fetch started (for live timer UI).
+  final DateTime? loadStartedAt;
+
+  /// Last completed catalog fetch duration in milliseconds.
+  final int? lastLoadMs;
 
   bool isWishlisted(int id) => wishlist.contains(id);
 
@@ -76,6 +84,9 @@ class CatalogState extends Equatable {
     bool clearOpenedCategory = false,
     bool? loading,
     Object? error = _keepError,
+    DateTime? loadStartedAt,
+    bool clearLoadStartedAt = false,
+    int? lastLoadMs,
   }) {
     return CatalogState(
       products: products ?? this.products,
@@ -91,6 +102,10 @@ class CatalogState extends Equatable {
           clearOpenedCategory ? null : (openedCategory ?? this.openedCategory),
       loading: loading ?? this.loading,
       error: identical(error, _keepError) ? this.error : error as String?,
+      loadStartedAt: clearLoadStartedAt
+          ? null
+          : (loadStartedAt ?? this.loadStartedAt),
+      lastLoadMs: lastLoadMs ?? this.lastLoadMs,
     );
   }
 
@@ -110,5 +125,7 @@ class CatalogState extends Equatable {
         openedCategory,
         loading,
         error,
+        loadStartedAt,
+        lastLoadMs,
       ];
 }

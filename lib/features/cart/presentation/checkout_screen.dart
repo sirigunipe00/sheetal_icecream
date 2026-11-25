@@ -213,10 +213,29 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         );
         if (!mounted) return;
         if (!pay.success) {
+          // Soft recovery: order may already be marked paid by reconcile.
+          final maybePaid =
+              await SupabaseService.instance.fetchOrderById(customerOrder.id);
+          if (!mounted) return;
+          if (maybePaid?.paymentStatus.toLowerCase() == 'paid') {
+            await SupabaseService.instance.clearCart();
+            if (!mounted) return;
+            context.read<OrdersCubit>().add(maybePaid!.toStoreOrder());
+            context.read<CartCubit>().clear();
+            setState(() => _submittingOrder = false);
+            if (!mounted) return;
+            Navigator.of(context).pushReplacement(
+              MaterialPageRoute(
+                builder: (_) => OrderPlacedScreen(order: maybePaid),
+              ),
+            );
+            return;
+          }
           setState(() => _submittingOrder = false);
           final msg = pay.errorMessage ?? '';
           final ambiguous = msg.toLowerCase().contains('something went wrong') ||
-              msg.toLowerCase().contains('try again later');
+              msg.toLowerCase().contains('try again later') ||
+              msg.toLowerCase().contains('confirmation failed');
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(

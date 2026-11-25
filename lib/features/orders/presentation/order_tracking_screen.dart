@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:latlong2/latlong.dart';
@@ -34,6 +35,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   String? _driverPhone;
   double _bearing = 0;
   bool _loadingDriver = false;
+  bool _cancelling = false;
   bool _mapReady = false;
   bool _followDriver = true;
   bool _userMovedMap = false;
@@ -90,6 +92,60 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
       _watchDriver(_order.driverId!);
     }
     _fitRoute();
+  }
+
+  Future<void> _cancelOrder() async {
+    if (_cancelling || !_order.canCancelBeforePickup) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cancel order?'),
+        content: const Text(
+          'You can cancel only before the partner picks up your order. '
+          'If you already paid online, refund will be handled by support.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep order'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
+            child: const Text('Cancel order'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    setState(() => _cancelling = true);
+    try {
+      final updated = await SupabaseService.instance.cancelCustomerOrder(
+        _order.id,
+      );
+      if (!mounted) return;
+      setState(() {
+        _order = updated;
+        _partnerPhase = 'cancelled';
+        _cancelling = false;
+      });
+      _pollTimer?.cancel();
+      _countdownTimer?.cancel();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Order cancelled')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _cancelling = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.toString().replaceFirst('Exception: ', ''),
+          ),
+        ),
+      );
+    }
   }
 
   void _startCountdown() {
@@ -283,6 +339,16 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   }
 
   Future<void> _refreshDriver() async {
+    if (!_order.hasDriver) {
+      if (mounted) {
+        setState(() {
+          _driverName = null;
+          _driverPhone = null;
+          _loadingDriver = false;
+        });
+      }
+      return;
+    }
     if (mounted && _driverPoint == null) {
       setState(() => _loadingDriver = true);
     }
@@ -299,11 +365,19 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
       }
       return;
     }
-    _applyDriverPoint(
-      LatLng(loc.lat, loc.lng),
-      name: loc.name,
-      phone: loc.phone,
-    );
+    if (loc.lat != null && loc.lng != null) {
+      _applyDriverPoint(
+        LatLng(loc.lat!, loc.lng!),
+        name: loc.name,
+        phone: loc.phone,
+      );
+    } else if ((loc.name != null && loc.name!.isNotEmpty) ||
+        (loc.phone != null && loc.phone!.isNotEmpty)) {
+      setState(() {
+        _driverName = loc.name ?? _driverName;
+        _driverPhone = loc.phone ?? _driverPhone;
+      });
+    }
   }
 
   void _applyDriverPoint(LatLng point, {String? name, String? phone}) {
@@ -670,6 +744,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
               etaMinutes: eta,
               partnerPhase: waitingPartner ? _partnerPhase : null,
               secondsRemaining: waitingPartner ? _secondsRemaining : null,
+              cancelling: _cancelling,
+              onCancel: _order.canCancelBeforePickup ? _cancelOrder : null,
               onTryAgain: status == 'cancelled'
                   ? () => Navigator.of(context).popUntil((r) => r.isFirst)
                   : null,
@@ -914,6 +990,8 @@ class _StatusPanel extends StatelessWidget {
     this.etaMinutes,
     this.partnerPhase,
     this.secondsRemaining,
+    this.cancelling = false,
+    this.onCancel,
     this.onTryAgain,
   });
 
@@ -925,6 +1003,8 @@ class _StatusPanel extends StatelessWidget {
   final int? etaMinutes;
   final String? partnerPhase;
   final int? secondsRemaining;
+  final bool cancelling;
+  final VoidCallback? onCancel;
   final VoidCallback? onTryAgain;
 
   @override
@@ -1049,14 +1129,22 @@ class _StatusPanel extends StatelessWidget {
               color: AppColors.deepInk,
             ),
           ),
-          if (driverName != null && driverName!.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              driverPhone != null && driverPhone!.isNotEmpty
-                  ? '$driverName · $driverPhone'
+          if (order.hasDriver &&
+              ((driverName != null && driverName!.isNotEmpty) ||
+                  (driverPhone != null && driverPhone!.isNotEmpty))) ...[
+            const SizedBox(height: 12),
+            _PartnerContactCard(
+              name: (driverName == null || driverName!.isEmpty)
+                  ? 'Delivery partner'
                   : driverName!,
-              style: const TextStyle(
-                fontSize: 13,
+              phone: driverPhone,
+            ),
+          ] else if (order.hasDriver) ...[
+            const SizedBox(height: 10),
+            const Text(
+              'Delivery partner assigned — loading contact…',
+              style: TextStyle(
+                fontSize: 12.5,
                 color: AppColors.softMuted,
                 fontWeight: FontWeight.w600,
               ),
@@ -1107,6 +1195,27 @@ class _StatusPanel extends StatelessWidget {
               ),
             ],
           ],
+          if (onCancel != null) ...[
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: cancelling ? null : onCancel,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFFDC2626),
+                  side: const BorderSide(color: Color(0xFFDC2626)),
+                  minimumSize: const Size.fromHeight(46),
+                ),
+                child: cancelling
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Cancel order'),
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           Text(
             order.addressText,
@@ -1116,6 +1225,91 @@ class _StatusPanel extends StatelessWidget {
               height: 1.35,
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PartnerContactCard extends StatelessWidget {
+  const _PartnerContactCard({required this.name, this.phone});
+
+  final String name;
+  final String? phone;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF0F7),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.linePink),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: const BoxDecoration(
+              color: AppColors.primary,
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.delivery_dining_rounded,
+              color: Colors.white,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Your delivery partner',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.softMuted,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  name,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.deepInk,
+                  ),
+                ),
+                if (phone != null && phone!.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    phone!,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (phone != null && phone!.isNotEmpty)
+            IconButton(
+              tooltip: 'Copy phone',
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: phone!));
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Partner phone copied')),
+                );
+              },
+              icon: const Icon(Icons.copy_rounded, color: AppColors.primary),
+            ),
         ],
       ),
     );
