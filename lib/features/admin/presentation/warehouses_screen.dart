@@ -64,6 +64,7 @@ class _WarehousesScreenState extends State<WarehousesScreen> {
     final result = await showModalBottomSheet<_StoreSaveResult>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -487,13 +488,13 @@ class _WarehouseEditorSheetState extends State<_WarehouseEditorSheet> {
     _name = TextEditingController(text: w?.name ?? '');
     _phone = TextEditingController(text: w?.phone ?? '+91 73000 51000');
     _address = TextEditingController(text: w?.address ?? '');
-    _city = TextEditingController(text: w?.city ?? 'Hyderabad');
+    _city = TextEditingController(text: w?.city ?? '');
     _pincode = TextEditingController(text: w?.pincode ?? '');
     _lat = TextEditingController(
-      text: w?.latitude?.toString() ?? '17.4239',
+      text: w?.latitude?.toString() ?? '',
     );
     _lng = TextEditingController(
-      text: w?.longitude?.toString() ?? '78.4583',
+      text: w?.longitude?.toString() ?? '',
     );
     _radius = TextEditingController(
       text: (w?.serviceRadiusKm ?? 12).toStringAsFixed(0),
@@ -698,7 +699,19 @@ class _WarehouseEditorSheetState extends State<_WarehouseEditorSheet> {
                         decimal: true,
                         signed: true,
                       ),
-                      decoration: const InputDecoration(labelText: 'Latitude'),
+                      decoration: const InputDecoration(
+                        labelText: 'Latitude',
+                        hintText: 'e.g. 16.5062',
+                      ),
+                      validator: (v) {
+                        final t = v?.trim() ?? '';
+                        if (t.isEmpty) return null;
+                        final d = double.tryParse(t);
+                        if (d == null || d < -90 || d > 90) {
+                          return 'Invalid latitude';
+                        }
+                        return null;
+                      },
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -709,7 +722,19 @@ class _WarehouseEditorSheetState extends State<_WarehouseEditorSheet> {
                         decimal: true,
                         signed: true,
                       ),
-                      decoration: const InputDecoration(labelText: 'Longitude'),
+                      decoration: const InputDecoration(
+                        labelText: 'Longitude',
+                        hintText: 'e.g. 80.6480',
+                      ),
+                      validator: (v) {
+                        final t = v?.trim() ?? '';
+                        if (t.isEmpty) return null;
+                        final d = double.tryParse(t);
+                        if (d == null || d < -180 || d > 180) {
+                          return 'Invalid longitude';
+                        }
+                        return null;
+                      },
                     ),
                   ),
                 ],

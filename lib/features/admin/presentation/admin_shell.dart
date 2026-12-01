@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/features/admin/presentation/admin_dashboard_screen.dart';
 import 'package:sheetal_icecream/features/admin/presentation/admin_orders_screen.dart';
 import 'package:sheetal_icecream/features/admin/presentation/inventory_screen.dart';
 import 'package:sheetal_icecream/features/admin/presentation/reports_screen.dart';
 import 'package:sheetal_icecream/features/admin/presentation/warehouses_screen.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
 
-enum AdminTab { inventory, orders, stores, reports, account }
+enum AdminTab { dashboard, orders, inventory, stores, reports, account }
 
 class AdminShell extends StatefulWidget {
   const AdminShell({super.key});
@@ -17,7 +18,12 @@ class AdminShell extends StatefulWidget {
 }
 
 class _AdminShellState extends State<AdminShell> {
-  AdminTab _tab = AdminTab.inventory;
+  AdminTab _tab = AdminTab.dashboard;
+
+  void _goTabIndex(int index) {
+    if (index < 0 || index >= AdminTab.values.length) return;
+    setState(() => _tab = AdminTab.values[index]);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -27,12 +33,13 @@ class _AdminShellState extends State<AdminShell> {
         backgroundColor: Colors.transparent,
         body: IndexedStack(
           index: _tab.index,
-          children: const [
-            InventoryScreen(embedded: true),
-            AdminOrdersScreen(),
-            WarehousesScreen(),
-            AdminReportsScreen(),
-            _AdminAccountScreen(),
+          children: [
+            AdminDashboardScreen(onNavigateTab: _goTabIndex),
+            const AdminOrdersScreen(),
+            const InventoryScreen(embedded: true),
+            const WarehousesScreen(),
+            const AdminReportsScreen(),
+            const _AdminAccountScreen(),
           ],
         ),
         bottomNavigationBar: Material(
@@ -48,16 +55,22 @@ class _AdminShellState extends State<AdminShell> {
                 child: Row(
                   children: [
                     _AdminNavButton(
-                      label: 'Inventory',
-                      icon: Icons.inventory_2_outlined,
-                      selected: _tab == AdminTab.inventory,
-                      onTap: () => setState(() => _tab = AdminTab.inventory),
+                      label: 'Dashboard',
+                      icon: Icons.dashboard_rounded,
+                      selected: _tab == AdminTab.dashboard,
+                      onTap: () => setState(() => _tab = AdminTab.dashboard),
                     ),
                     _AdminNavButton(
                       label: 'Orders',
                       icon: Icons.receipt_long_rounded,
                       selected: _tab == AdminTab.orders,
                       onTap: () => setState(() => _tab = AdminTab.orders),
+                    ),
+                    _AdminNavButton(
+                      label: 'Stock',
+                      icon: Icons.inventory_2_outlined,
+                      selected: _tab == AdminTab.inventory,
+                      onTap: () => setState(() => _tab = AdminTab.inventory),
                     ),
                     _AdminNavButton(
                       label: 'Stores',
