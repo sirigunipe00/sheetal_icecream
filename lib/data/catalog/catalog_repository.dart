@@ -39,13 +39,21 @@ abstract class CatalogRepository {
   Product? productById(int id);
 
   Future<void> refresh();
+
+  Future<void> filterByWarehouse(String? warehouseId) async {}
 }
 
 class SupabaseCatalogRepository extends CatalogRepository {
+  List<Product> _allProducts = const [];
+  List<String> _allCategories = const ['All'];
+  List<CategorySegment> _allSegments = const [];
+  Map<String, String> _allCategoryImages = const {};
+
   List<Product> _products = const [];
   List<String> _categories = const ['All'];
   List<CategorySegment> _segments = const [];
   Map<String, String> _categoryImages = const {};
+  String? _activeWarehouseId;
 
   @override
   List<Product> get products => _products;
@@ -68,9 +76,13 @@ class SupabaseCatalogRepository extends CatalogRepository {
   }
 
   @override
-  Future<void> refresh() async {
+  Future<void> refresh({String? warehouseId}) async {
     if (!SupabaseGate.ready) {
       throw StateError('Supabase is not initialized');
+    }
+
+    if (warehouseId != null) {
+      _activeWarehouseId = warehouseId;
     }
 
     final client = Supabase.instance.client;
@@ -99,6 +111,81 @@ class SupabaseCatalogRepository extends CatalogRepository {
         rethrow;
       }
     }, label: 'Catalog', maxAttempts: 5);
+
+    await _applyWarehouseFilter(client, _activeWarehouseId);
+  }
+
+  @override
+  Future<void> filterByWarehouse(String? warehouseId) async {
+    _activeWarehouseId = warehouseId;
+    if (!SupabaseGate.ready) return;
+    if (_allProducts.isEmpty) {
+      await refresh(warehouseId: warehouseId);
+      return;
+    }
+    await _applyWarehouseFilter(Supabase.instance.client, warehouseId);
+  }
+
+  Future<void> _applyWarehouseFilter(
+    SupabaseClient client,
+    String? warehouseId,
+  ) async {
+    if (warehouseId == null || warehouseId.isEmpty) {
+      _products = _allProducts;
+      _categories = _allCategories;
+      _segments = _allSegments;
+      _categoryImages = _allCategoryImages;
+      return;
+    }
+
+    try {
+      final rows = await withSupabaseRetry(
+        () => client
+            .from('warehouse_inventory')
+            .select('product_id, stock_qty, is_available')
+            .eq('warehouse_id', warehouseId),
+        label: 'StoreInventory',
+        maxAttempts: 4,
+      );
+
+      final availableIds = <int>{};
+      for (final raw in rows as List) {
+        if (raw is! Map) continue;
+        final isAvailable = raw['is_available'] == true;
+        final stockQty = _money(raw['stock_qty']);
+        if (isAvailable && stockQty > 0) {
+          availableIds.add(_money(raw['product_id']));
+        }
+      }
+
+      // Keep all products & categories in their original order, marking items
+      // unavailable in the selected store as out of stock (inStock: false).
+      final marked = [
+        for (final p in _allProducts)
+          p.copyWith(inStock: availableIds.contains(p.id)),
+      ];
+
+      _products = marked;
+      _categories = _allCategories;
+      _segments = _allSegments;
+      _categoryImages = _allCategoryImages;
+      final inStockCount = marked.where((p) => p.inStock).length;
+      debugPrint(
+        '[Catalog] Store $warehouseId: $inStockCount/${marked.length} in stock',
+      );
+    } on PostgrestException catch (error) {
+      if (_isMissingSchema(error)) {
+        debugPrint(
+          '[Catalog] warehouse_inventory unavailable ($error). Showing all products.',
+        );
+        _products = _allProducts;
+        _categories = _allCategories;
+        _segments = _allSegments;
+        _categoryImages = _allCategoryImages;
+        return;
+      }
+      rethrow;
+    }
   }
 
   bool _isMissingSchema(PostgrestException error) {
@@ -157,13 +244,17 @@ class SupabaseCatalogRepository extends CatalogRepository {
       if (product != null) products.add(product);
     }
 
-    _categories = ['All', ...names];
-    _categoryImages = images;
-    _segments = [
+    _allCategories = ['All', ...names];
+    _allCategoryImages = images;
+    _allSegments = [
       for (final name in segmentNames)
         CategorySegment(name: name, categoryNames: grouped[name]!),
     ];
-    _products = products;
+    _allProducts = products;
+    _categories = _allCategories;
+    _categoryImages = _allCategoryImages;
+    _segments = _allSegments;
+    _products = _allProducts;
     if (products.isEmpty) {
       throw const CatalogUnavailable(
         'The products table is empty. Run supabase/seed.sql in the SQL editor, '
@@ -256,14 +347,18 @@ class SupabaseCatalogRepository extends CatalogRepository {
       );
     }
 
-    _categories = ['All', ...names];
-    _categoryImages = images;
+    _allCategories = ['All', ...names];
+    _allCategoryImages = images;
     final menus = CatalogueMenus.menusWithProducts(names);
-    _segments = [
+    _allSegments = [
       for (final menu in menus)
         CategorySegment(name: menu.menu, categoryNames: menu.categories),
     ];
-    _products = products;
+    _allProducts = products;
+    _categories = _allCategories;
+    _categoryImages = _allCategoryImages;
+    _segments = _allSegments;
+    _products = _allProducts;
     if (products.isEmpty) {
       throw const CatalogUnavailable(
         'The products table is empty. Run supabase/seed.sql in the SQL editor, '

@@ -4,6 +4,7 @@ import 'package:sheetal_icecream/core/theme/app_colors.dart';
 import 'package:sheetal_icecream/core/widgets/dashed_line.dart';
 import 'package:sheetal_icecream/core/widgets/product_thumb.dart';
 import 'package:sheetal_icecream/core/widgets/quantity_stepper.dart';
+import 'package:sheetal_icecream/core/widgets/swipe_to_home.dart';
 import 'package:sheetal_icecream/features/auth/presentation/auth_bottom_sheet.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_cubit.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_state.dart';
@@ -17,9 +18,33 @@ class CartScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cart = context.watch<CartCubit>().state;
-    return SafeArea(
-      bottom: false,
-      child: cart.isEmpty ? const _EmptyCart() : _CartBody(cart: cart),
+    return SwipeToHome(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          leading: IconButton(
+            tooltip: 'Back to Home',
+            onPressed: () => context.read<ShellCubit>().select(AppTab.home),
+            icon: const Icon(
+              Icons.arrow_back_ios_new_rounded,
+              color: AppColors.royalPurple,
+              size: 20,
+            ),
+          ),
+          title: const Text(
+            'My Cart',
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              color: AppColors.royalPurple,
+            ),
+          ),
+          centerTitle: false,
+        ),
+        body: cart.isEmpty ? const _EmptyCart() : _CartBody(cart: cart),
+      ),
     );
   }
 }
@@ -83,13 +108,8 @@ class _CartBody extends StatelessWidget {
     final colors = context.appColors;
     final scheme = Theme.of(context).colorScheme;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
-        const Text(
-          'My cart',
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 12),
         _Card(
           child: Column(
             children: [

@@ -25,16 +25,20 @@ class ProductCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final outOfStock = product.isOutOfStock;
     return GestureDetector(
       onTap: () => ProductDetailSheet.show(context, product),
       child: Container(
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: outOfStock ? const Color(0xFFFAF8FA) : Colors.white,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: AppColors.borderPink, width: 1.5),
+          border: Border.all(
+            color: outOfStock ? const Color(0xFFE5DDE3) : AppColors.borderPink,
+            width: 1.5,
+          ),
           boxShadow: [
             BoxShadow(
-              color: AppColors.primary.withValues(alpha: 0.05),
+              color: AppColors.primary.withValues(alpha: outOfStock ? 0.02 : 0.05),
               blurRadius: 10,
               offset: const Offset(0, 3),
             ),
@@ -44,7 +48,7 @@ class ProductCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Image Stack with NEW badge & Wishlist Heart
+            // Image Stack with NEW badge, Out of Stock overlay & Wishlist Heart
             Stack(
               children: [
                 Container(
@@ -55,16 +59,44 @@ class ProductCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   clipBehavior: Clip.antiAlias,
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: Center(
-                      child: ProductImage(product: product, showProgress: true),
+                  child: Opacity(
+                    opacity: outOfStock ? 0.42 : 1.0,
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Center(
+                        child: ProductImage(product: product, showProgress: true),
+                      ),
                     ),
                   ),
                 ),
 
+                if (outOfStock)
+                  Positioned(
+                    left: 6,
+                    bottom: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1F2937).withValues(alpha: 0.85),
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: const Text(
+                        'OUT OF STOCK',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                    ),
+                  ),
+
                 // NEW Badge
-                if (product.isNew)
+                if (product.isNew && !outOfStock)
                   Positioned(
                     top: 8,
                     left: 8,
@@ -176,24 +208,45 @@ class ProductCard extends StatelessWidget {
                     color: AppColors.deepInk,
                   ),
                 ),
-                QuantityStepper(
-                  quantity: quantity,
-                  compact: true,
-                  onIncrement: () {
-                    AuthBottomSheet.requireAuth(
-                      context,
-                      onAuthenticated: () {
-                        // Multi-size: open detail so user picks pack size.
-                        if (product.hasVariants) {
-                          ProductDetailSheet.show(context, product);
-                          return;
-                        }
-                        onIncrement();
-                      },
-                    );
-                  },
-                  onDecrement: onDecrement,
-                ),
+                if (outOfStock)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF3F4F6),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFD1D5DB)),
+                    ),
+                    child: const Text(
+                      'Out of stock',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF6B7280),
+                      ),
+                    ),
+                  )
+                else
+                  QuantityStepper(
+                    quantity: quantity,
+                    compact: true,
+                    onIncrement: () {
+                      AuthBottomSheet.requireAuth(
+                        context,
+                        onAuthenticated: () {
+                          // Multi-size: open detail so user picks pack size.
+                          if (product.hasVariants) {
+                            ProductDetailSheet.show(context, product);
+                            return;
+                          }
+                          onIncrement();
+                        },
+                      );
+                    },
+                    onDecrement: onDecrement,
+                  ),
               ],
             ),
           ],

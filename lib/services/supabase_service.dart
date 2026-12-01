@@ -338,7 +338,7 @@ class SupabaseService {
   }
 
   // ---------------------------------------------------------------------
-  // Orders Operations (COD & Online)
+  // Orders Operations (Online Prepaid)
   // ---------------------------------------------------------------------
 
   /// Creates a new order in Supabase.
@@ -355,10 +355,11 @@ class SupabaseService {
     required int deliveryFee,
     required int handlingFee,
     required int total,
-    String paymentMethod = 'cod',
+    String paymentMethod = 'online',
     required List<CartLine> lines,
     double? latitude,
     double? longitude,
+    String? warehouseId,
   }) async {
     if (!SupabaseGate.ready) {
       throw Exception('Supabase is not initialized');
@@ -407,9 +408,8 @@ class SupabaseService {
         'customer_phone': customerPhone,
         'delivery_address': addressText,
         // Online prepaid: hold as awaiting_payment until Razorpay verifies.
-        // COD: placed immediately and partners are notified.
-        'status': paymentMethod == 'online' ? 'awaiting_payment' : 'placed',
-        'payment_method': paymentMethod,
+        'status': 'awaiting_payment',
+        'payment_method': 'online',
         'payment_status': 'pending',
         'subtotal': subtotal,
         'delivery_fee': deliveryFee,
@@ -420,6 +420,9 @@ class SupabaseService {
       if (latitude != null && longitude != null) {
         orderPayload['delivery_lat'] = latitude;
         orderPayload['delivery_lng'] = longitude;
+      }
+      if (warehouseId != null && warehouseId.isNotEmpty) {
+        orderPayload['warehouse_id'] = warehouseId;
       }
 
       Map<String, dynamic> orderRes;
@@ -464,15 +467,6 @@ class SupabaseService {
       final orderId = orderRes['id']?.toString();
       if (orderId != null && orderId.isNotEmpty) {
         await _insertOrderItems(orderId: orderId, lines: lines);
-        // Notify partners only for COD. Online waits until payment is paid.
-        if (paymentMethod != 'online') {
-          _notifyNearbyDrivers(orderId);
-        }
-      }
-
-      // Clear remote cart after successful COD place. Online clears after pay.
-      if (paymentMethod != 'online') {
-        clearCart();
       }
 
       debugPrint(
@@ -576,10 +570,10 @@ class SupabaseService {
           'order_id': orderId,
           'success': success,
           'reconcile': reconcile,
-          if (razorpayOrderId != null) 'razorpay_order_id': razorpayOrderId,
-          if (razorpayPaymentId != null) 'razorpay_payment_id': razorpayPaymentId,
-          if (razorpaySignature != null) 'razorpay_signature': razorpaySignature,
-          if (failReason != null) 'fail_reason': failReason,
+          'razorpay_order_id': ?razorpayOrderId,
+          'razorpay_payment_id': ?razorpayPaymentId,
+          'razorpay_signature': ?razorpaySignature,
+          'fail_reason': ?failReason,
         },
       );
       if (_paymentPaidFromResponse(res.data)) return true;
@@ -702,21 +696,6 @@ class SupabaseService {
         throw Exception('Please sign in again, then cancel the order.');
       }
       rethrow;
-    }
-  }
-
-  /// Asks Supabase Edge Function to push FCM to nearby online drivers.
-  Future<void> _notifyNearbyDrivers(String orderId) async {
-    try {
-      // Tiny delay so AFTER INSERT trigger can finish writing driver_order_alerts.
-      await Future<void>.delayed(const Duration(milliseconds: 400));
-      final res = await _client.functions.invoke(
-        'notify-nearby-drivers',
-        body: {'order_id': orderId},
-      );
-      debugPrint('[Push] notify-nearby-drivers → ${res.status} ${res.data}');
-    } catch (e) {
-      debugPrint('[Push] notify-nearby-drivers failed: $e');
     }
   }
 
@@ -1091,6 +1070,55 @@ class SupabaseService {
       debugPrint('[Orders Error] Could not update order status: $e');
       rethrow;
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Customer Profile Operations (public.profiles + auth user_metadata)
+  // ---------------------------------------------------------------------------
+  Future<Map<String, dynamic>?> fetchUserProfile() async {
+    if (!SupabaseGate.ready || !isSignedIn) return null;
+    try {
+      final row = await _retry(
+        () => _client
+            .from('profiles')
+            .select('id, full_name, email')
+            .eq('id', currentUserId)
+            .maybeSingle(),
+      );
+      if (row == null) return null;
+      return Map<String, dynamic>.from(row);
+    } catch (e) {
+      debugPrint('[Profile] fetchUserProfile error: $e');
+      return null;
+    }
+  }
+
+  Future<void> updateUserProfile({
+    required String fullName,
+    String? phone,
+  }) async {
+    if (!SupabaseGate.ready || !isSignedIn) {
+      throw Exception('Please sign in to update your profile.');
+    }
+    final cleanedName = fullName.trim();
+    final cleanedPhone = phone?.trim() ?? '';
+    if (cleanedName.isEmpty) {
+      throw Exception('Name cannot be empty.');
+    }
+
+    await _retry(() async {
+      await _client.from('profiles').update({
+        'full_name': cleanedName,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', currentUserId);
+    });
+
+    final meta = <String, dynamic>{
+      'display_name': cleanedName,
+      'full_name': cleanedName,
+      if (cleanedPhone.isNotEmpty) 'phone': cleanedPhone,
+    };
+    await _client.auth.updateUser(UserAttributes(data: meta));
   }
 }
 

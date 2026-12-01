@@ -69,6 +69,33 @@ class CartCubit extends Cubit<CartState> {
     _publish();
   }
 
+  /// Keeps cart items that are in stock at the currently selected store
+  /// and removes items that are out of stock (both locally and in Supabase).
+  /// Returns the number of cart lines removed.
+  int reconcileWithCatalog() {
+    if (_catalog.products.isEmpty) {
+      _publish();
+      return 0;
+    }
+    final toRemove = <_CartKey>[];
+    for (final key in _quantities.keys) {
+      final product = _catalog.productById(key.productId);
+      if (product == null || product.isOutOfStock) {
+        toRemove.add(key);
+      }
+    }
+    for (final key in toRemove) {
+      _quantities.remove(key);
+      SupabaseService.instance.setCartQuantity(
+        key.productId,
+        0,
+        variantId: key.variantId,
+      );
+    }
+    _publish();
+    return toRemove.length;
+  }
+
   void _listenAuth() {
     if (!SupabaseGate.ready) return;
     _authSubscription =
@@ -106,6 +133,8 @@ class CartCubit extends Cubit<CartState> {
   }
 
   void increment(int productId, {int variantId = 0}) {
+    final product = _catalog.productById(productId);
+    if (product != null && product.isOutOfStock) return;
     final key = _CartKey(productId, variantId);
     final next = (_quantities[key] ?? 0) + 1;
     _quantities[key] = next;
@@ -144,6 +173,7 @@ class CartCubit extends Cubit<CartState> {
   }
 
   void incrementProduct(Product product) {
+    if (product.isOutOfStock) return;
     if (product.hasVariants) {
       addProduct(product, variant: product.defaultVariant);
       return;
@@ -152,6 +182,7 @@ class CartCubit extends Cubit<CartState> {
   }
 
   void addProduct(Product product, {ProductVariant? variant, int quantity = 1}) {
+    if (product.isOutOfStock) return;
     final selected = variant ??
         (product.variants.isNotEmpty ? product.defaultVariant : null);
     final variantId = selected?.id ?? 0;
@@ -177,7 +208,8 @@ class CartCubit extends Cubit<CartState> {
       CartState(
         lines: [
           for (final entry in _quantities.entries)
-            if (_catalog.productById(entry.key.productId) case final product?)
+            if (_catalog.productById(entry.key.productId) case final product?
+                when product.inStock)
               CartLine(
                 product: product,
                 quantity: entry.value,

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/data/models/user_address.dart';
 import 'package:sheetal_icecream/features/address/presentation/address_form_sheet.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
@@ -185,7 +186,7 @@ class _SavedAddressesSheetState extends State<SavedAddressesSheet> {
           const SizedBox(height: 8),
           Expanded(
             child: _loading
-                ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                ? const Center(child: IceCreamLoader(label: 'Loading addresses…'))
                 : _addresses.isEmpty
                     ? _emptyState()
                     : ListView.separated(

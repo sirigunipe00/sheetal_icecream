@@ -1,4 +1,6 @@
-class UserAddress {
+import 'package:equatable/equatable.dart';
+
+class UserAddress extends Equatable {
   const UserAddress({
     required this.id,
     required this.userId,
@@ -41,6 +43,20 @@ class UserAddress {
       '$city - $postalCode',
     ];
     return parts.join(', ');
+  }
+
+  /// Compact Blinkit-style label for the Home delivery bar, e.g. "Home · Somajiguda, Hyderabad".
+  String get shortDisplay {
+    final loc = locality.trim();
+    final c = city.trim();
+    final area = (loc.isNotEmpty &&
+            c.isNotEmpty &&
+            !loc.toLowerCase().contains(c.toLowerCase()))
+        ? '$loc, $c'
+        : (loc.isNotEmpty ? loc : c);
+    final lbl = label.trim();
+    if (lbl.isNotEmpty && area.isNotEmpty) return '$lbl · $area';
+    return area.isNotEmpty ? area : formattedAddress;
   }
 
   UserAddress copyWith({
@@ -114,5 +130,23 @@ class UserAddress {
       isDefault: map['is_default'] == true,
     );
   }
+
+  @override
+  List<Object?> get props => [
+        id,
+        userId,
+        label,
+        recipientName,
+        phone,
+        house,
+        street,
+        locality,
+        landmark,
+        city,
+        state,
+        postalCode,
+        instructions,
+        isDefault,
+      ];
 }
 

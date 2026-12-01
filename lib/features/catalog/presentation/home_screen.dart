@@ -3,16 +3,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
 import 'package:sheetal_icecream/core/widgets/category_image.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/core/widgets/product_image.dart';
 import 'package:sheetal_icecream/data/catalog/catalogue_menus.dart';
 import 'package:sheetal_icecream/data/models/product.dart';
+import 'package:sheetal_icecream/data/models/warehouse.dart';
+import 'package:sheetal_icecream/features/address/presentation/delivery_location_sheet.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_cubit.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_state.dart';
 import 'package:sheetal_icecream/features/catalog/cubit/catalog_cubit.dart';
 import 'package:sheetal_icecream/features/catalog/presentation/widgets/product_card.dart';
+import 'package:sheetal_icecream/features/catalog/presentation/widgets/store_selector_sheet.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_cubit.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_state.dart';
-import 'package:sheetal_icecream/services/device_location.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -24,26 +27,8 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final _scroll = ScrollController();
   final _search = TextEditingController();
-  String _deliveryLabel = 'Finding your location…';
   String _selectedMenu = 'All';
   final Set<String> _expandedMenus = {};
-
-  @override
-  void initState() {
-    super.initState();
-    _loadDeliveryLocation();
-  }
-
-  Future<void> _loadDeliveryLocation() async {
-    try {
-      final label = await DeviceLocation.currentLabel();
-      if (!mounted) return;
-      setState(() => _deliveryLabel = label);
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _deliveryLabel = 'Location unavailable');
-    }
-  }
 
   @override
   void dispose() {
@@ -103,11 +88,30 @@ class _HomeScreenState extends State<HomeScreen> {
           // 1. Sheetal Magenta Delivery Header (with pure white logo)
           SliverToBoxAdapter(
             child: _DeliveryHeader(
-              label: _deliveryLabel,
-              onRetry: _loadDeliveryLocation,
+              label: catalog.deliveryLocationLabel,
+              onSelectLocation: () => DeliveryLocationSheet.show(context),
+              selectedStore: catalog.selectedStore,
+              storeDistanceKm: catalog.selectedStore != null
+                  ? catalog.distanceForStore(catalog.selectedStore!.id)
+                  : null,
+              storesLoading: catalog.storesLoading,
+              locationServiceable: catalog.locationServiceable,
+              onSelectStore: catalog.locationServiceable
+                  ? () => StoreSelectorSheet.show(context)
+                  : () => DeliveryLocationSheet.show(context),
             ),
           ),
 
+          // Blinkit / Instamart-style "Store is coming soon" when no store covers this location
+          if (!catalog.locationServiceable && !catalog.storesLoading)
+            SliverToBoxAdapter(
+              child: _ComingSoonView(
+                locationLabel: catalog.deliveryLocationLabel,
+                serviceableCities: catalog.serviceableCities,
+                onChangeLocation: () => DeliveryLocationSheet.show(context),
+              ),
+            )
+          else ...[
           // DB load timer — how long catalog fetch takes from Supabase
           SliverToBoxAdapter(
             child: _DbLoadTimer(
@@ -117,15 +121,19 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // 2. Search Bar with category selection option when a category is selected
-          SliverToBoxAdapter(
-            child: _SearchBar(
-              controller: _search,
-              onQuery: context.read<CatalogCubit>().search,
+          // 2. Sticky Search Bar (stays pinned at top while scrolling)
+          SliverPersistentHeader(
+            pinned: true,
+            delegate: _StickySearchBarDelegate(
               showCategorySelection: isCategoryFiltered || isSearching,
-              categories: catalog.categories,
-              selectedCategory: catalog.category,
-              onCategory: _selectCategory,
+              child: _SearchBar(
+                controller: _search,
+                onQuery: context.read<CatalogCubit>().search,
+                showCategorySelection: isCategoryFiltered || isSearching,
+                categories: catalog.categories,
+                selectedCategory: catalog.category,
+                onCategory: _selectCategory,
+              ),
             ),
           ),
 
@@ -226,6 +234,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 onRetry: () => context.read<CatalogCubit>().loadFromSupabase(),
               ),
             )
+          else if (displayProducts.isEmpty &&
+              !isSearching &&
+              !isCategoryFiltered &&
+              _selectedMenu == 'All' &&
+              catalog.selectedStore != null)
+            SliverToBoxAdapter(
+              child: _EmptyStoreProducts(
+                storeName: catalog.selectedStore!.name,
+                onChangeStore: () => StoreSelectorSheet.show(context),
+              ),
+            )
           else if (displayProducts.isEmpty)
             const SliverToBoxAdapter(child: _EmptySearch())
           else
@@ -255,7 +274,128 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+class _ComingSoonView extends StatelessWidget {
+  const _ComingSoonView({
+    required this.locationLabel,
+    required this.serviceableCities,
+    required this.onChangeLocation,
+  });
+
+  final String locationLabel;
+  final List<String> serviceableCities;
+  final VoidCallback onChangeLocation;
+
+  @override
+  Widget build(BuildContext context) {
+    final cleanArea = locationLabel.replaceFirst('Delivering to ', '').trim();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 32, 20, 120),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(22, 28, 22, 26),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: AppColors.linePink, width: 1.4),
+          boxShadow: [
+            BoxShadow(
+              color: AppColors.primary.withValues(alpha: 0.08),
+              blurRadius: 18,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: Column(
+          children: [
+            Container(
+              width: 82,
+              height: 82,
+              decoration: BoxDecoration(
+                color: AppColors.primary.withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.store_mall_directory_rounded,
+                size: 42,
+                color: AppColors.primary,
+              ),
+            ),
+            const SizedBox(height: 18),
+            const Text(
+              'Store is coming soon!',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+                color: AppColors.royalPurple,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'We don\'t have a Sheetal store delivering to $cleanArea yet. '
+              'Change your delivery location to order for a serviceable area.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 13.5,
+                color: AppColors.softMuted,
+                height: 1.45,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            if (serviceableCities.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF2F8),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.linePink),
+                ),
+                child: Text(
+                  'Currently delivering in: ${serviceableCities.join(', ')}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.royalPurple,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 20),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: FilledButton.icon(
+                onPressed: onChangeLocation,
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                icon: const Icon(Icons.location_on_rounded, size: 19),
+                label: const Text(
+                  'Change Delivery Location',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -265,10 +405,28 @@ class _HomeScreenState extends State<HomeScreen> {
 // 1. Delivery Header (Sheetal Magenta Header with WHITE Logo)
 // ---------------------------------------------------------------------------
 class _DeliveryHeader extends StatelessWidget {
-  const _DeliveryHeader({required this.label, required this.onRetry});
+  const _DeliveryHeader({
+    required this.label,
+    required this.onSelectLocation,
+    required this.selectedStore,
+    required this.storeDistanceKm,
+    required this.storesLoading,
+    required this.locationServiceable,
+    required this.onSelectStore,
+  });
 
   final String label;
-  final VoidCallback onRetry;
+  final VoidCallback onSelectLocation;
+  final Warehouse? selectedStore;
+  final double? storeDistanceKm;
+  final bool storesLoading;
+  final bool locationServiceable;
+  final VoidCallback onSelectStore;
+
+  String _formatDistance(double km) {
+    if (km < 1) return '${(km * 1000).round()} m';
+    return '${km.toStringAsFixed(1)} km';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -338,56 +496,214 @@ class _DeliveryHeader extends StatelessWidget {
           const SizedBox(height: 8),
           Row(
             children: [
-              const Icon(
-                Icons.location_on_rounded,
-                size: 15,
-                color: Colors.white,
-              ),
-              const SizedBox(width: 4),
               Expanded(
-                child: GestureDetector(
-                  onTap: onRetry,
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
+                child: InkWell(
+                  key: const Key('delivery-location-button'),
+                  onTap: onSelectLocation,
+                  borderRadius: BorderRadius.circular(10),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.location_on_rounded,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        const Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 18,
+                          color: Colors.white,
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              // 10 minutes badge (required by test and prototype)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.22),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.4),
+              if (locationServiceable) ...[
+                const SizedBox(width: 8),
+                // 10 minutes badge (required by test and prototype)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.22),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('⚡ ', style: TextStyle(fontSize: 10)),
+                      Text(
+                        '10 minutes',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          // Compact Store Selection Button
+          Material(
+            color: Colors.white.withValues(alpha: 0.18),
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              key: const Key('store-selector-button'),
+              onTap: onSelectStore,
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
                   children: [
-                    Text('⚡ ', style: TextStyle(fontSize: 10)),
-                    Text(
-                      '10 minutes',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
+                    Icon(
+                      locationServiceable
+                          ? Icons.storefront_rounded
+                          : Icons.location_off_rounded,
+                      size: 15,
+                      color: Colors.white,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        !locationServiceable
+                            ? 'Store coming soon to this area'
+                            : (selectedStore != null
+                                ? (storeDistanceKm != null
+                                    ? '${selectedStore!.name} · ${_formatDistance(storeDistanceKm!)}'
+                                    : selectedStore!.name)
+                                : (storesLoading
+                                    ? 'Finding nearest store…'
+                                    : 'Select Store')),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
                       ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      locationServiceable ? 'Change' : 'Change Location',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white70,
+                      ),
+                    ),
+                    const Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 17,
+                      color: Colors.white,
                     ),
                   ],
                 ),
               ),
-            ],
+            ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _EmptyStoreProducts extends StatelessWidget {
+  const _EmptyStoreProducts({
+    required this.storeName,
+    required this.onChangeStore,
+  });
+
+  final String storeName;
+  final VoidCallback onChangeStore;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 28, 24, 120),
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.linePink),
+        ),
+        child: Column(
+          children: [
+            const Icon(
+              Icons.storefront_outlined,
+              size: 38,
+              color: AppColors.primary,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'No products available at $storeName',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+                color: AppColors.royalPurple,
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Try selecting another nearby store to browse available ice creams.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12.5,
+                color: AppColors.softMuted,
+                height: 1.35,
+              ),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: onChangeStore,
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              icon: const Icon(Icons.storefront_rounded, size: 18),
+              label: const Text(
+                'Change Store',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -437,6 +753,54 @@ class _ProfileButton extends StatelessWidget {
 // ---------------------------------------------------------------------------
 // 2. Search Bar (matching prototype line 43)
 // ---------------------------------------------------------------------------
+class _StickySearchBarDelegate extends SliverPersistentHeaderDelegate {
+  const _StickySearchBarDelegate({
+    required this.showCategorySelection,
+    required this.child,
+  });
+
+  final bool showCategorySelection;
+  final Widget child;
+
+  double get _height => showCategorySelection ? 108.0 : 64.0;
+
+  @override
+  double get minExtent => _height;
+
+  @override
+  double get maxExtent => _height;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    final isPinned = shrinkOffset > 0 || overlapsContent;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: isPinned ? const Color(0xFFFFF8FC) : Colors.transparent,
+        boxShadow: isPinned
+            ? [
+                BoxShadow(
+                  color: AppColors.primary.withValues(alpha: 0.08),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
+                ),
+              ]
+            : null,
+      ),
+      child: child,
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _StickySearchBarDelegate oldDelegate) {
+    return oldDelegate.showCategorySelection != showCategorySelection ||
+        oldDelegate.child != child;
+  }
+}
+
 class _SearchBar extends StatelessWidget {
   const _SearchBar({
     required this.controller,
@@ -1708,14 +2072,7 @@ class _DbLoadTimerState extends State<_DbLoadTimer> {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (loading) ...[
-                SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.8,
-                    color: fg,
-                  ),
-                ),
+                const IceCreamLoader.small(size: 16),
                 const SizedBox(width: 6),
               ] else ...[
                 Icon(Icons.timer_outlined, size: 14, color: fg),
@@ -1751,7 +2108,7 @@ class _CatalogStatus extends StatelessWidget {
       child: Column(
         children: [
           if (loading)
-            const CircularProgressIndicator(color: AppColors.primary)
+            const IceCreamLoader(label: 'Scooping up ice creams…')
           else ...[
             Text(
               message ?? 'No ice creams yet.',

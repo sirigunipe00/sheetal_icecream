@@ -89,6 +89,11 @@ class CustomerOrder {
     this.cancelReason,
     this.partnerDeadlineAt,
     this.partnerSearchRounds = 0,
+    this.razorpayPaymentId,
+    this.warehouseId,
+    this.warehouseName,
+    this.storeStatus = 'pending',
+    this.invoiceNumber,
   });
 
   static const activeStatuses = {
@@ -130,6 +135,11 @@ class CustomerOrder {
   final String? cancelReason;
   final DateTime? partnerDeadlineAt;
   final int partnerSearchRounds;
+  final String? razorpayPaymentId;
+  final String? warehouseId;
+  final String? warehouseName;
+  final String storeStatus;
+  final String? invoiceNumber;
 
   bool get isActive => activeStatuses.contains(status.toLowerCase());
 
@@ -191,6 +201,11 @@ class CustomerOrder {
     String? cancelReason,
     DateTime? partnerDeadlineAt,
     int? partnerSearchRounds,
+    String? razorpayPaymentId,
+    String? warehouseId,
+    String? warehouseName,
+    String? storeStatus,
+    String? invoiceNumber,
   }) {
     return CustomerOrder(
       id: id,
@@ -218,6 +233,11 @@ class CustomerOrder {
       cancelReason: cancelReason ?? this.cancelReason,
       partnerDeadlineAt: partnerDeadlineAt ?? this.partnerDeadlineAt,
       partnerSearchRounds: partnerSearchRounds ?? this.partnerSearchRounds,
+      razorpayPaymentId: razorpayPaymentId ?? this.razorpayPaymentId,
+      warehouseId: warehouseId ?? this.warehouseId,
+      warehouseName: warehouseName ?? this.warehouseName,
+      storeStatus: storeStatus ?? this.storeStatus,
+      invoiceNumber: invoiceNumber ?? this.invoiceNumber,
     );
   }
 
@@ -250,7 +270,7 @@ class CustomerOrder {
       orderNumber: orderNum,
       userId: map['user_id']?.toString() ?? '',
       status: map['status']?.toString() ?? 'placed',
-      paymentMethod: map['payment_method']?.toString() ?? 'cod',
+      paymentMethod: map['payment_method']?.toString() ?? 'online',
       paymentStatus: map['payment_status']?.toString() ?? 'pending',
       subtotal: map['subtotal'] is num ? (map['subtotal'] as num).round() : 0,
       deliveryFee: map['delivery_fee'] is num ? (map['delivery_fee'] as num).round() : 0,
@@ -277,6 +297,11 @@ class CustomerOrder {
       partnerSearchRounds: map['partner_search_rounds'] is num
           ? (map['partner_search_rounds'] as num).toInt()
           : int.tryParse('${map['partner_search_rounds'] ?? ''}') ?? 0,
+      razorpayPaymentId: map['razorpay_payment_id']?.toString(),
+      warehouseId: map['warehouse_id']?.toString(),
+      warehouseName: map['warehouse_name']?.toString(),
+      storeStatus: map['store_status']?.toString() ?? 'pending',
+      invoiceNumber: map['invoice_number']?.toString(),
     );
   }
 
@@ -317,7 +342,7 @@ class CustomerOrder {
       lines: lines,
       total: total,
       address: '$customerName, $customerPhone\n$addressText',
-      payment: paymentMethod == 'cod' ? 'Cash on Delivery' : 'Online',
+      payment: 'Online',
     );
   }
 
@@ -367,7 +392,7 @@ class CustomerOrder {
         return 'Failed';
       case 'pending':
       default:
-        return paymentMethod == 'cod' ? 'Pay on delivery' : 'Payment pending';
+        return 'Payment pending';
     }
   }
 

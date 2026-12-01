@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/swipe_to_home.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_cubit.dart';
 import 'package:sheetal_icecream/features/catalog/cubit/catalog_cubit.dart';
 import 'package:sheetal_icecream/features/catalog/cubit/catalog_state.dart';
@@ -19,21 +20,32 @@ class WishlistScreen extends StatelessWidget {
       builder: (context, state) {
         final wishlisted = state.wishlistedProducts;
 
-        return Scaffold(
-          backgroundColor: Colors.transparent,
-          appBar: AppBar(
+        return SwipeToHome(
+          child: Scaffold(
             backgroundColor: Colors.transparent,
-            elevation: 0,
-            title: Text(
-              'Wishlist ${wishlisted.isNotEmpty ? '(${wishlisted.length})' : ''}',
-              style: const TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                color: AppColors.royalPurple,
+            appBar: AppBar(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              leading: IconButton(
+                tooltip: 'Back to Home',
+                onPressed: () =>
+                    context.read<ShellCubit>().select(AppTab.home),
+                icon: const Icon(
+                  Icons.arrow_back_ios_new_rounded,
+                  color: AppColors.royalPurple,
+                  size: 20,
+                ),
               ),
+              title: Text(
+                'Wishlist ${wishlisted.isNotEmpty ? '(${wishlisted.length})' : ''}',
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.royalPurple,
+                ),
+              ),
+              centerTitle: false,
             ),
-            centerTitle: false,
-          ),
           body: wishlisted.isEmpty
               ? Center(
                   child: Padding(
@@ -116,6 +128,7 @@ class WishlistScreen extends StatelessWidget {
                     );
                   },
                 ),
+          ),
         );
       },
     );

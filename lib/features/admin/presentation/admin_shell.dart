@@ -3,9 +3,11 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
 import 'package:sheetal_icecream/features/admin/presentation/admin_orders_screen.dart';
 import 'package:sheetal_icecream/features/admin/presentation/inventory_screen.dart';
+import 'package:sheetal_icecream/features/admin/presentation/reports_screen.dart';
+import 'package:sheetal_icecream/features/admin/presentation/warehouses_screen.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
 
-enum AdminTab { inventory, orders, account }
+enum AdminTab { inventory, orders, stores, reports, account }
 
 class AdminShell extends StatefulWidget {
   const AdminShell({super.key});
@@ -28,6 +30,8 @@ class _AdminShellState extends State<AdminShell> {
           children: const [
             InventoryScreen(embedded: true),
             AdminOrdersScreen(),
+            WarehousesScreen(),
+            AdminReportsScreen(),
             _AdminAccountScreen(),
           ],
         ),
@@ -54,6 +58,18 @@ class _AdminShellState extends State<AdminShell> {
                       icon: Icons.receipt_long_rounded,
                       selected: _tab == AdminTab.orders,
                       onTap: () => setState(() => _tab = AdminTab.orders),
+                    ),
+                    _AdminNavButton(
+                      label: 'Stores',
+                      icon: Icons.storefront_outlined,
+                      selected: _tab == AdminTab.stores,
+                      onTap: () => setState(() => _tab = AdminTab.stores),
+                    ),
+                    _AdminNavButton(
+                      label: 'Reports',
+                      icon: Icons.bar_chart_rounded,
+                      selected: _tab == AdminTab.reports,
+                      onTap: () => setState(() => _tab = AdminTab.reports),
                     ),
                     _AdminNavButton(
                       label: 'Account',

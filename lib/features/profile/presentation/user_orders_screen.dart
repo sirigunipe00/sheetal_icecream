@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/data/models/order.dart';
 import 'package:sheetal_icecream/features/cart/cubit/orders_cubit.dart';
+import 'package:sheetal_icecream/features/orders/presentation/invoice_screen.dart';
 import 'package:sheetal_icecream/features/orders/presentation/order_date_filter.dart';
 import 'package:sheetal_icecream/features/orders/presentation/order_tracking_screen.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_cubit.dart';
@@ -99,7 +101,7 @@ class _UserOrdersScreenState extends State<UserOrdersScreen> {
           orderNumber: s.number,
           userId: SupabaseService.instance.currentUserId,
           status: 'placed',
-          paymentMethod: s.payment.toLowerCase().contains('cash') ? 'cod' : 'online',
+          paymentMethod: 'online',
           paymentStatus: 'pending',
           subtotal: s.total,
           deliveryFee: 0,
@@ -220,7 +222,7 @@ class _UserOrdersScreenState extends State<UserOrdersScreen> {
               color: AppColors.primary,
               child: _loading
                   ? const Center(
-                      child: CircularProgressIndicator(color: AppColors.primary),
+                      child: IceCreamLoader(label: 'Loading orders…'),
                     )
                   : filtered.isEmpty
                       ? _buildEmptyState()
@@ -432,7 +434,7 @@ class _CustomerOrderCard extends StatelessWidget {
               ),
               const Spacer(),
               Text(
-                order.paymentMethod == 'cod' ? 'Cash on Delivery' : 'Online',
+                'Online · ${order.paymentStatusLabel}',
                 style: const TextStyle(
                   fontSize: 11.5,
                   color: AppColors.royalPurple,
@@ -487,7 +489,7 @@ class _CustomerOrderCard extends StatelessWidget {
               ),
           ] else ...[
             Text(
-              order.addressText.isNotEmpty ? order.addressText : 'Items placed via COD',
+              order.addressText.isNotEmpty ? order.addressText : 'Order #${order.orderNumber}',
               style: const TextStyle(fontSize: 12.5, color: AppColors.deepInk),
             ),
           ],
@@ -552,24 +554,80 @@ class _CustomerOrderCard extends StatelessWidget {
 
           if (order.isActive) ...[
             const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => OrderTrackingScreen(order: order),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.delivery_dining_rounded, size: 18),
+                    label: Text(
+                      order.hasDriver ? 'Track live' : 'Track order',
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => OrderInvoiceScreen(
+                          orderId: order.id,
+                          fallbackOrder: order,
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.receipt_long_outlined, size: 17),
+                  label: const Text('Invoice'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.royalPurple,
+                    side: const BorderSide(color: AppColors.borderPink),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ] else ...[
+            const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
-              child: FilledButton.icon(
+              child: OutlinedButton.icon(
                 onPressed: () {
                   Navigator.of(context).push(
                     MaterialPageRoute(
-                      builder: (_) => OrderTrackingScreen(order: order),
+                      builder: (_) => OrderInvoiceScreen(
+                        orderId: order.id,
+                        fallbackOrder: order,
+                      ),
                     ),
                   );
                 },
-                icon: const Icon(Icons.delivery_dining_rounded, size: 18),
-                label: Text(
-                  order.hasDriver ? 'Track live delivery' : 'Track order',
-                ),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.primary,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
+                icon: const Icon(Icons.receipt_long_outlined, size: 17),
+                label: const Text('View Invoice'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.royalPurple,
+                  side: const BorderSide(color: AppColors.borderPink),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),

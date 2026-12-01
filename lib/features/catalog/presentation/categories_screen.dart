@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
 import 'package:sheetal_icecream/core/widgets/category_image.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
+import 'package:sheetal_icecream/features/address/presentation/delivery_location_sheet.dart';
 import 'package:sheetal_icecream/features/catalog/cubit/catalog_cubit.dart';
 import 'package:sheetal_icecream/features/catalog/cubit/catalog_state.dart';
 import 'package:sheetal_icecream/features/catalog/presentation/category_products_view.dart';
+import 'package:sheetal_icecream/features/catalog/presentation/widgets/store_selector_sheet.dart';
 
 class CategoriesScreen extends StatefulWidget {
   const CategoriesScreen({super.key});
@@ -31,16 +34,97 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
   Widget build(BuildContext context) {
     return BlocBuilder<CatalogCubit, CatalogState>(
       builder: (context, state) {
+        if (!state.locationServiceable && !state.storesLoading) {
+          return Scaffold(
+            backgroundColor: Colors.transparent,
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.store_mall_directory_rounded,
+                      size: 46,
+                      color: AppColors.primary,
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Store is coming soon!',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.royalPurple,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'No store delivers to this location yet. Change your delivery location to browse products.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: AppColors.softMuted,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: () => DeliveryLocationSheet.show(context),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      icon: const Icon(Icons.location_on_rounded, size: 18),
+                      label: const Text('Change Delivery Location'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
         final segments = state.segments;
         if (segments.isEmpty) {
           return Scaffold(
             backgroundColor: Colors.transparent,
             body: Center(
               child: state.loading
-                  ? const CircularProgressIndicator(color: AppColors.primary)
-                  : Text(
-                      state.error ?? 'No categories yet.',
-                      style: const TextStyle(color: AppColors.softMuted),
+                  ? const IceCreamLoader(label: 'Loading flavours…')
+                  : Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 28),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            state.error ??
+                                (state.selectedStore != null
+                                    ? 'No products available at ${state.selectedStore!.name}.'
+                                    : 'No categories yet.'),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: AppColors.softMuted),
+                          ),
+                          if (state.selectedStore != null && state.error == null) ...[
+                            const SizedBox(height: 14),
+                            FilledButton.icon(
+                              onPressed: () => StoreSelectorSheet.show(context),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: AppColors.primary,
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(Icons.storefront_rounded, size: 18),
+                              label: const Text('Change Store'),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
             ),
           );
@@ -75,6 +159,58 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
               ),
             ),
             centerTitle: false,
+            actions: [
+              if (state.selectedStore != null)
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: Center(
+                    child: InkWell(
+                      onTap: () => StoreSelectorSheet.show(context),
+                      borderRadius: BorderRadius.circular(16),
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 165),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: AppColors.linePink),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.storefront_rounded,
+                              size: 14,
+                              color: AppColors.primary,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                state.selectedStore!.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.royalPurple,
+                                ),
+                              ),
+                            ),
+                            const Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 16,
+                              color: AppColors.primary,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
           body: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

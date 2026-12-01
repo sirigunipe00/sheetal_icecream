@@ -1,6 +1,8 @@
 import 'package:equatable/equatable.dart';
 import 'package:sheetal_icecream/data/catalog/catalog_repository.dart';
 import 'package:sheetal_icecream/data/models/product.dart';
+import 'package:sheetal_icecream/data/models/user_address.dart';
+import 'package:sheetal_icecream/data/models/warehouse.dart';
 
 class CatalogState extends Equatable {
   const CatalogState({
@@ -18,6 +20,17 @@ class CatalogState extends Equatable {
     this.error,
     this.loadStartedAt,
     this.lastLoadMs,
+    this.stores = const [],
+    this.selectedStore,
+    this.nearestStoreId,
+    this.storeDistancesKm = const {},
+    this.storesLoading = false,
+    this.locationNote,
+    this.locationDeniedForever = false,
+    this.locationServiceDisabled = false,
+    this.selectedAddress,
+    this.deliveryLocationLabel = 'Finding your location…',
+    this.locationServiceable = true,
   });
 
   final List<Product> products;
@@ -41,7 +54,52 @@ class CatalogState extends Equatable {
   /// Last completed catalog fetch duration in milliseconds.
   final int? lastLoadMs;
 
+  /// Active stores (warehouses) available for customer selection.
+  final List<Warehouse> stores;
+
+  /// Currently selected store whose inventory is displayed across the app.
+  final Warehouse? selectedStore;
+
+  /// ID of the nearest detected store (when device location is available).
+  final String? nearestStoreId;
+
+  /// Map of warehouseId -> distance in km from user's location.
+  final Map<String, double> storeDistancesKm;
+
+  /// True while fetching stores or switching stores.
+  final bool storesLoading;
+
+  /// Graceful status note when location permission/access was unavailable.
+  final String? locationNote;
+  final bool locationDeniedForever;
+  final bool locationServiceDisabled;
+
+  /// Currently selected saved delivery address (default address after login, or user-chosen).
+  final UserAddress? selectedAddress;
+
+  /// Label displayed in Home header ("Delivering to ...").
+  final String deliveryLocationLabel;
+
+  /// False when the user's current/selected delivery location is outside all
+  /// active stores' service_radius_km (shows "Store is coming soon").
+  final bool locationServiceable;
+
+  /// Distinct cities where active stores currently operate.
+  List<String> get serviceableCities {
+    final seen = <String>{};
+    final result = <String>[];
+    for (final s in stores) {
+      final c = s.city.trim();
+      if (c.isNotEmpty && seen.add(c.toLowerCase())) {
+        result.add(c);
+      }
+    }
+    return result;
+  }
+
   bool isWishlisted(int id) => wishlist.contains(id);
+
+  double? distanceForStore(String storeId) => storeDistancesKm[storeId];
 
   List<Product> get visible {
     var list = [
@@ -87,6 +145,17 @@ class CatalogState extends Equatable {
     DateTime? loadStartedAt,
     bool clearLoadStartedAt = false,
     int? lastLoadMs,
+    List<Warehouse>? stores,
+    Object? selectedStore = _keepValue,
+    Object? nearestStoreId = _keepValue,
+    Map<String, double>? storeDistancesKm,
+    bool? storesLoading,
+    Object? locationNote = _keepValue,
+    bool? locationDeniedForever,
+    bool? locationServiceDisabled,
+    Object? selectedAddress = _keepValue,
+    String? deliveryLocationLabel,
+    bool? locationServiceable,
   }) {
     return CatalogState(
       products: products ?? this.products,
@@ -106,10 +175,33 @@ class CatalogState extends Equatable {
           ? null
           : (loadStartedAt ?? this.loadStartedAt),
       lastLoadMs: lastLoadMs ?? this.lastLoadMs,
+      stores: stores ?? this.stores,
+      selectedStore: identical(selectedStore, _keepValue)
+          ? this.selectedStore
+          : selectedStore as Warehouse?,
+      nearestStoreId: identical(nearestStoreId, _keepValue)
+          ? this.nearestStoreId
+          : nearestStoreId as String?,
+      storeDistancesKm: storeDistancesKm ?? this.storeDistancesKm,
+      storesLoading: storesLoading ?? this.storesLoading,
+      locationNote: identical(locationNote, _keepValue)
+          ? this.locationNote
+          : locationNote as String?,
+      locationDeniedForever:
+          locationDeniedForever ?? this.locationDeniedForever,
+      locationServiceDisabled:
+          locationServiceDisabled ?? this.locationServiceDisabled,
+      selectedAddress: identical(selectedAddress, _keepValue)
+          ? this.selectedAddress
+          : selectedAddress as UserAddress?,
+      deliveryLocationLabel:
+          deliveryLocationLabel ?? this.deliveryLocationLabel,
+      locationServiceable: locationServiceable ?? this.locationServiceable,
     );
   }
 
   static const Object _keepError = Object();
+  static const Object _keepValue = Object();
 
   @override
   List<Object?> get props => [
@@ -127,5 +219,16 @@ class CatalogState extends Equatable {
         error,
         loadStartedAt,
         lastLoadMs,
+        stores,
+        selectedStore,
+        nearestStoreId,
+        storeDistancesKm,
+        storesLoading,
+        locationNote,
+        locationDeniedForever,
+        locationServiceDisabled,
+        selectedAddress,
+        deliveryLocationLabel,
+        locationServiceable,
       ];
 }

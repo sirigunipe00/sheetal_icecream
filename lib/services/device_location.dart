@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 
@@ -27,8 +28,152 @@ class DeviceLocationDetails {
   final String preview;
 }
 
+class DeviceCoordinatesResult {
+  const DeviceCoordinatesResult({
+    this.latitude,
+    this.longitude,
+    this.errorMessage,
+    this.permissionDeniedForever = false,
+    this.serviceDisabled = false,
+  });
+
+  final double? latitude;
+  final double? longitude;
+  final String? errorMessage;
+  final bool permissionDeniedForever;
+  final bool serviceDisabled;
+
+  bool get hasCoordinates => latitude != null && longitude != null;
+}
+
 class DeviceLocation {
   const DeviceLocation._();
+
+  static Future<DeviceCoordinatesResult>? _inflightCoords;
+
+  /// Haversine distance in kilometers between two lat/lng points.
+  static double distanceKm(
+    double lat1,
+    double lng1,
+    double lat2,
+    double lng2,
+  ) {
+    const earthRadiusKm = 6371.0;
+    final dLat = _degToRad(lat2 - lat1);
+    final dLng = _degToRad(lng2 - lng1);
+    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(_degToRad(lat1)) *
+            math.cos(_degToRad(lat2)) *
+            math.sin(dLng / 2) *
+            math.sin(dLng / 2);
+    final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+    return earthRadiusKm * c;
+  }
+
+  static double _degToRad(double deg) => deg * (math.pi / 180.0);
+
+  /// Resolves current GPS coordinates with graceful permission & error handling.
+  /// Serializes concurrent calls so Android/iOS permission prompts never clash.
+  static Future<DeviceCoordinatesResult> resolveCoordinates({
+    bool requestPermission = true,
+  }) {
+    final existing = _inflightCoords;
+    if (existing != null) return existing;
+
+    final future = _resolveCoordinatesImpl(
+      requestPermission: requestPermission,
+    ).whenComplete(() {
+      _inflightCoords = null;
+    });
+    _inflightCoords = future;
+    return future;
+  }
+
+  static Future<DeviceCoordinatesResult> _resolveCoordinatesImpl({
+    required bool requestPermission,
+  }) async {
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) {
+        return const DeviceCoordinatesResult(
+          errorMessage: 'Location services are turned off',
+          serviceDisabled: true,
+        );
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied && requestPermission) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied) {
+        return const DeviceCoordinatesResult(
+          errorMessage: 'Location permission denied',
+        );
+      }
+      if (permission == LocationPermission.deniedForever) {
+        return const DeviceCoordinatesResult(
+          errorMessage: 'Location permission blocked in Settings',
+          permissionDeniedForever: true,
+        );
+      }
+
+      try {
+        final position = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.medium,
+            timeLimit: Duration(seconds: 8),
+          ),
+        );
+        return DeviceCoordinatesResult(
+          latitude: position.latitude,
+          longitude: position.longitude,
+        );
+      } catch (_) {
+        final last = await Geolocator.getLastKnownPosition();
+        if (last != null) {
+          return DeviceCoordinatesResult(
+            latitude: last.latitude,
+            longitude: last.longitude,
+          );
+        }
+        return const DeviceCoordinatesResult(
+          errorMessage: 'Could not determine current location',
+        );
+      }
+    } catch (_) {
+      return const DeviceCoordinatesResult(
+        errorMessage: 'Location unavailable',
+      );
+    }
+  }
+
+  static Future<void> openSettings({bool locationSettings = false}) async {
+    try {
+      if (locationSettings) {
+        await Geolocator.openLocationSettings();
+      } else {
+        await Geolocator.openAppSettings();
+      }
+    } catch (_) {}
+  }
+
+  /// Geocodes a saved address string to coordinates for nearest-store matching.
+  /// Returns null gracefully if geocoding fails or times out.
+  static Future<({double lat, double lng})?> geocodeAddress(
+    String address,
+  ) async {
+    final q = address.trim();
+    if (q.isEmpty) return null;
+    try {
+      final places = await Geocoding()
+          .locationFromAddress(q)
+          .timeout(const Duration(seconds: 6));
+      if (places.isEmpty) return null;
+      return (lat: places.first.latitude, lng: places.first.longitude);
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Last known GPS, used when an order is placed so the partner app can map it.
   /// Does not prompt for permission.
@@ -66,42 +211,23 @@ class DeviceLocation {
 
   /// Resolves GPS → placemark fields for address autofill (Blinkit-style).
   static Future<DeviceLocationDetails> currentDetails() async {
-    final enabled = await Geolocator.isLocationServiceEnabled();
-    if (!enabled) {
-      throw const DeviceLocationException('Location is turned off');
-    }
-
-    var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
-    if (permission == LocationPermission.denied) {
-      throw const DeviceLocationException('Location permission needed');
-    }
-    if (permission == LocationPermission.deniedForever) {
-      throw const DeviceLocationException(
-        'Location permission blocked. Enable it in Settings.',
+    final resolved = await resolveCoordinates(requestPermission: true);
+    if (!resolved.hasCoordinates) {
+      throw DeviceLocationException(
+        resolved.errorMessage ?? 'Location unavailable',
       );
     }
 
-    final position = await Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 20),
-      ),
-    );
+    final lat = resolved.latitude!;
+    final lng = resolved.longitude!;
 
     try {
-      final marks = await Geocoding().placemarkFromCoordinates(
-        position.latitude,
-        position.longitude,
-      );
+      final marks = await Geocoding().placemarkFromCoordinates(lat, lng);
       if (marks.isEmpty) {
         return DeviceLocationDetails(
-          latitude: position.latitude,
-          longitude: position.longitude,
-          preview:
-              '${position.latitude.toStringAsFixed(4)}, ${position.longitude.toStringAsFixed(4)}',
+          latitude: lat,
+          longitude: lng,
+          preview: '${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)}',
         );
       }
 
@@ -143,16 +269,15 @@ class DeviceLocation {
         state: state,
         postalCode: postal,
         landmark: landmark,
-        latitude: position.latitude,
-        longitude: position.longitude,
+        latitude: lat,
+        longitude: lng,
         preview: preview,
       );
     } catch (_) {
       return DeviceLocationDetails(
-        latitude: position.latitude,
-        longitude: position.longitude,
-        preview:
-            '${position.latitude.toStringAsFixed(4)}, ${position.longitude.toStringAsFixed(4)}',
+        latitude: lat,
+        longitude: lng,
+        preview: '${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)}',
       );
     }
   }

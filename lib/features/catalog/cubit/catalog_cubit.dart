@@ -3,10 +3,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:sheetal_icecream/core/network/supabase_retry.dart';
 import 'package:sheetal_icecream/data/catalog/catalog_repository.dart';
+import 'package:sheetal_icecream/data/models/user_address.dart';
+import 'package:sheetal_icecream/data/models/warehouse.dart';
 import 'package:sheetal_icecream/features/catalog/cubit/catalog_state.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
-
+import 'package:sheetal_icecream/services/device_location.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 class CatalogCubit extends Cubit<CatalogState> {
   CatalogCubit(this._repository)
@@ -17,11 +19,15 @@ class CatalogCubit extends Cubit<CatalogState> {
             segments: _repository.segments,
             categoryImages: _repository.categoryImages,
             loading: _repository is SupabaseCatalogRepository,
+            storesLoading: _repository is SupabaseCatalogRepository,
           ),
         ) {
     // Stagger cold-start so auth + cart + catalog don't all TLS-handshake at once.
+    // On cold start (fresh app launch), detect nearest store and load its products.
+    // While the app stays in foreground/background/overview, selectedStore is
+    // retained in memory without resetting back to nearest store.
     Future<void>.delayed(const Duration(milliseconds: 350), () {
-      if (!isClosed) loadFromSupabase();
+      if (!isClosed) _bootstrapStoreAndCatalog();
     });
     Future<void>.delayed(const Duration(milliseconds: 1200), () {
       if (!isClosed) _subscribeWishlist();
@@ -37,13 +43,26 @@ class CatalogCubit extends Cubit<CatalogState> {
 
   void _listenAuth() {
     if (!SupabaseGate.ready) return;
-    _authSubscription = Supabase.instance.client.auth.onAuthStateChange.listen((data) async {
+    _authSubscription =
+        Supabase.instance.client.auth.onAuthStateChange.listen((data) async {
       debugPrint('[Wishlist Auth] Auth event: ${data.event.name}');
       final liveWishlist = await SupabaseService.instance.fetchWishlist();
       if (!isClosed) {
         emit(state.copyWith(wishlist: liveWishlist));
       }
       _subscribeWishlist();
+
+      if (data.event == AuthChangeEvent.signedIn ||
+          data.event == AuthChangeEvent.initialSession) {
+        if (!isClosed && state.selectedAddress == null) {
+          await syncDefaultAddressFromAccount(updateNearestStore: false);
+        }
+      } else if (data.event == AuthChangeEvent.signedOut) {
+        if (!isClosed) {
+          emit(state.copyWith(selectedAddress: null));
+          await _loadGpsDeliveryLabel();
+        }
+      }
     });
   }
 
@@ -51,7 +70,8 @@ class CatalogCubit extends Cubit<CatalogState> {
     _wishlistSubscription?.cancel();
     _wishlistReconnect?.cancel();
     if (!SupabaseGate.ready || isClosed) return;
-    _wishlistSubscription = SupabaseService.instance.streamWishlist().listen((liveWishlist) {
+    _wishlistSubscription =
+        SupabaseService.instance.streamWishlist().listen((liveWishlist) {
       emit(state.copyWith(wishlist: liveWishlist));
       debugPrint('[Wishlist Realtime] Synced ${liveWishlist.length} wishlist items');
     }, onError: (e) {
@@ -59,14 +79,561 @@ class CatalogCubit extends Cubit<CatalogState> {
       _wishlistSubscription?.cancel();
       _wishlistSubscription = null;
       if (isTransientNetworkError(e) && !isClosed) {
-        _wishlistReconnect = Timer(const Duration(seconds: 3), _subscribeWishlist);
+        _wishlistReconnect =
+            Timer(const Duration(seconds: 3), _subscribeWishlist);
       }
     });
+  }
+
+  /// Cold-start initialization: resolve default delivery address (if signed in)
+  /// or GPS location, fetch active stores, pick nearest store, then load catalog.
+  Future<void> _bootstrapStoreAndCatalog() async {
+    if (_repository is! SupabaseCatalogRepository) {
+      emit(state.copyWith(
+        loading: false,
+        storesLoading: false,
+        error: null,
+        clearLoadStartedAt: true,
+      ));
+      return;
+    }
+
+    ({double lat, double lng})? addressCoords;
+    if (SupabaseService.instance.isSignedIn) {
+      final defaultAddr = await _fetchDefaultAddress();
+      if (isClosed) return;
+      if (defaultAddr != null) {
+        emit(
+          state.copyWith(
+            selectedAddress: defaultAddr,
+            deliveryLocationLabel: 'Delivering to ${defaultAddr.shortDisplay}',
+          ),
+        );
+        addressCoords = await _geocodeUserAddress(defaultAddr);
+      }
+    }
+
+    await _resolveStores(
+      selectNearest: true,
+      overrideCoords: addressCoords,
+    );
+
+    if (!isClosed && state.selectedAddress == null) {
+      unawaited(_loadGpsDeliveryLabel());
+    }
+
+    if (!isClosed && state.locationServiceable) {
+      await loadFromSupabase();
+    }
+  }
+
+  Future<UserAddress?> _fetchDefaultAddress() async {
+    try {
+      final list = await SupabaseService.instance.fetchAddresses();
+      if (list.isEmpty) return null;
+      return list.firstWhere((a) => a.isDefault, orElse: () => list.first);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<({double lat, double lng})?> _geocodeUserAddress(
+    UserAddress address,
+  ) async {
+    final full = await DeviceLocation.geocodeAddress(address.formattedAddress);
+    if (full != null) return full;
+    final areaQuery = [
+      if (address.locality.trim().isNotEmpty) address.locality.trim(),
+      if (address.city.trim().isNotEmpty) address.city.trim(),
+      if (address.postalCode.trim().isNotEmpty) address.postalCode.trim(),
+    ].join(', ');
+    if (areaQuery.isEmpty) return null;
+    return DeviceLocation.geocodeAddress(areaQuery);
+  }
+
+  Future<void> _loadGpsDeliveryLabel() async {
+    try {
+      final label = await DeviceLocation.currentLabel();
+      if (!isClosed && state.selectedAddress == null) {
+        emit(state.copyWith(deliveryLocationLabel: label));
+      }
+    } catch (_) {
+      if (!isClosed && state.selectedAddress == null) {
+        emit(state.copyWith(deliveryLocationLabel: 'Location unavailable'));
+      }
+    }
+  }
+
+  /// Syncs the user's default saved delivery address right after login.
+  Future<void> syncDefaultAddressFromAccount({
+    bool updateNearestStore = true,
+  }) async {
+    if (!SupabaseService.instance.isSignedIn) return;
+    final defaultAddr = await _fetchDefaultAddress();
+    if (isClosed) return;
+    if (defaultAddr == null) {
+      if (state.selectedAddress == null) {
+        await _loadGpsDeliveryLabel();
+      }
+      return;
+    }
+    emit(
+      state.copyWith(
+        selectedAddress: defaultAddr,
+        deliveryLocationLabel: 'Delivering to ${defaultAddr.shortDisplay}',
+      ),
+    );
+    if (updateNearestStore) {
+      final coords = await _geocodeUserAddress(defaultAddr);
+      if (isClosed) return;
+      if (coords != null) {
+        await _resolveStores(selectNearest: true, overrideCoords: coords);
+        if (!isClosed &&
+            state.locationServiceable &&
+            state.selectedStore != null) {
+          await _applySelectedStoreInventory(state.selectedStore!);
+        }
+      }
+    }
+  }
+
+  /// Selects a saved delivery address (from Home or Checkout), updates the
+  /// "Delivering to ..." header immediately, and matches the nearest store for
+  /// that delivery location (Blinkit/Instamart style).
+  Future<void> selectDeliveryAddress(
+    UserAddress address, {
+    bool updateNearestStore = true,
+  }) async {
+    emit(
+      state.copyWith(
+        selectedAddress: address,
+        deliveryLocationLabel: 'Delivering to ${address.shortDisplay}',
+      ),
+    );
+    if (!updateNearestStore) return;
+
+    final coords = await _geocodeUserAddress(address);
+    if (isClosed) return;
+    if (coords != null) {
+      final prevStoreId = state.selectedStore?.id;
+      final wasServiceable = state.locationServiceable;
+      await _resolveStores(selectNearest: true, overrideCoords: coords);
+      if (isClosed) return;
+      final nextStore = state.selectedStore;
+      if (state.locationServiceable &&
+          nextStore != null &&
+          (!wasServiceable ||
+              nextStore.id != prevStoreId ||
+              state.products.isEmpty)) {
+        await _applySelectedStoreInventory(nextStore);
+      }
+    }
+  }
+
+  /// Selects a custom searched or chosen location (e.g. "Hyderabad") so a user
+  /// outside serviceable areas can browse & order for a serviceable location
+  /// (exact Blinkit / Instamart flow).
+  Future<bool> selectCustomLocation({
+    required String label,
+    required double lat,
+    required double lng,
+  }) async {
+    emit(
+      state.copyWith(
+        selectedAddress: null,
+        deliveryLocationLabel: 'Delivering to $label',
+      ),
+    );
+    final prevStoreId = state.selectedStore?.id;
+    final wasServiceable = state.locationServiceable;
+    await _resolveStores(
+      selectNearest: true,
+      overrideCoords: (lat: lat, lng: lng),
+    );
+    if (isClosed) return false;
+    final nextStore = state.selectedStore;
+    if (state.locationServiceable &&
+        nextStore != null &&
+        (!wasServiceable ||
+            nextStore.id != prevStoreId ||
+            state.products.isEmpty)) {
+      await _applySelectedStoreInventory(nextStore);
+    }
+    return state.locationServiceable;
+  }
+
+  /// Checks whether a given delivery address is within any active store's
+  /// delivery radius (`service_radius_km`). Used by Checkout to prevent orders
+  /// to unserviceable locations.
+  Future<bool> isAddressServiceable(UserAddress address) async {
+    final coords = await _geocodeUserAddress(address);
+    if (coords == null) {
+      // Fallback: check city match against active stores if geocoding failed.
+      final addrCity = address.city.trim().toLowerCase();
+      if (addrCity.isEmpty || state.stores.isEmpty) {
+        return state.locationServiceable;
+      }
+      return state.stores.any(
+        (s) => s.city.trim().toLowerCase() == addrCity,
+      );
+    }
+    final storesWithCoords = state.stores
+        .where((s) => s.latitude != null && s.longitude != null)
+        .toList();
+    if (storesWithCoords.isEmpty) return true;
+    for (final s in storesWithCoords) {
+      final d = DeviceLocation.distanceKm(
+        coords.lat,
+        coords.lng,
+        s.latitude!,
+        s.longitude!,
+      );
+      if (d <= s.serviceRadiusKm) return true;
+    }
+    return false;
+  }
+
+  /// Switches delivery location back to current live GPS and selects the nearest store.
+  Future<void> useCurrentGpsLocation() async {
+    emit(
+      state.copyWith(
+        selectedAddress: null,
+        deliveryLocationLabel: 'Finding your location…',
+      ),
+    );
+    try {
+      final details = await DeviceLocation.currentDetails();
+      if (isClosed) return;
+      emit(
+        state.copyWith(
+          selectedAddress: null,
+          deliveryLocationLabel: 'Delivering to ${details.preview}',
+        ),
+      );
+      final coords = (details.latitude != null && details.longitude != null)
+          ? (lat: details.latitude!, lng: details.longitude!)
+          : null;
+      final prevStoreId = state.selectedStore?.id;
+      final wasServiceable = state.locationServiceable;
+      await _resolveStores(selectNearest: true, overrideCoords: coords);
+      if (isClosed) return;
+      final nextStore = state.selectedStore;
+      if (state.locationServiceable &&
+          nextStore != null &&
+          (!wasServiceable ||
+              nextStore.id != prevStoreId ||
+              state.products.isEmpty)) {
+        await _applySelectedStoreInventory(nextStore);
+      }
+    } on DeviceLocationException catch (e) {
+      if (!isClosed) {
+        emit(state.copyWith(deliveryLocationLabel: e.message));
+      }
+    } catch (_) {
+      if (!isClosed) {
+        emit(state.copyWith(deliveryLocationLabel: 'Location unavailable'));
+      }
+    }
+  }
+
+  /// Fetch active stores from Supabase and compute distances from user's location.
+  /// If [selectNearest] is true (cold start or user tapped "Use Nearest Store"),
+  /// sets the nearest active store (or central/first fallback) as selectedStore.
+  Future<void> _resolveStores({
+    required bool selectNearest,
+    ({double lat, double lng})? overrideCoords,
+  }) async {
+    if (!SupabaseGate.ready) {
+      if (!isClosed) emit(state.copyWith(storesLoading: false));
+      return;
+    }
+    if (!isClosed) emit(state.copyWith(storesLoading: true));
+
+    List<Warehouse> fetchedStores = const [];
+    try {
+      final rows = await withSupabaseRetry(
+        () => Supabase.instance.client
+            .from('warehouses')
+            .select()
+            .eq('is_active', true)
+            .order('is_central', ascending: false)
+            .order('name', ascending: true),
+        label: 'ActiveStores',
+        maxAttempts: 4,
+      );
+      fetchedStores = (rows as List)
+          .whereType<Map>()
+          .map((e) => Warehouse.fromMap(Map<String, dynamic>.from(e)))
+          .where((w) => w.isActive)
+          .toList();
+    } catch (e) {
+      debugPrint('[Stores] Could not load active stores: $e');
+      if (!isClosed) {
+        emit(state.copyWith(storesLoading: false));
+      }
+      return;
+    }
+
+    if (fetchedStores.isEmpty) {
+      if (!isClosed) {
+        emit(state.copyWith(
+          stores: const [],
+          selectedStore: null,
+          nearestStoreId: null,
+          storeDistancesKm: const {},
+          storesLoading: false,
+        ));
+      }
+      return;
+    }
+
+    final DeviceCoordinatesResult locResult;
+    if (overrideCoords != null) {
+      locResult = DeviceCoordinatesResult(
+        latitude: overrideCoords.lat,
+        longitude: overrideCoords.lng,
+      );
+    } else {
+      locResult = await DeviceLocation.resolveCoordinates(
+        requestPermission: selectNearest,
+      );
+    }
+    if (isClosed) return;
+
+    final distances = <String, double>{};
+    if (locResult.hasCoordinates) {
+      for (final store in fetchedStores) {
+        if (store.latitude != null && store.longitude != null) {
+          distances[store.id] = DeviceLocation.distanceKm(
+            locResult.latitude!,
+            locResult.longitude!,
+            store.latitude!,
+            store.longitude!,
+          );
+        }
+      }
+    }
+
+    // Sort stores: nearest first when distances exist, otherwise central first then name.
+    final sortedStores = List<Warehouse>.from(fetchedStores)
+      ..sort((a, b) {
+        final da = distances[a.id];
+        final db = distances[b.id];
+        if (da != null && db != null) {
+          final cmp = da.compareTo(db);
+          if (cmp != 0) return cmp;
+        } else if (da != null) {
+          return -1;
+        } else if (db != null) {
+          return 1;
+        }
+        if (a.isCentral != b.isCentral) return a.isCentral ? -1 : 1;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+
+    // Check serviceability: if we have coordinates AND at least one store has
+    // coordinates, at least one store must be within its service_radius_km.
+    final hasAnyStoreWithCoords =
+        sortedStores.any((s) => s.latitude != null && s.longitude != null);
+    if (locResult.hasCoordinates && hasAnyStoreWithCoords) {
+      final serviceableStores = sortedStores.where((s) {
+        final d = distances[s.id];
+        return d != null && d <= s.serviceRadiusKm;
+      }).toList();
+
+      if (serviceableStores.isEmpty) {
+        emit(
+          state.copyWith(
+            stores: sortedStores,
+            selectedStore: null,
+            nearestStoreId: null,
+            storeDistancesKm: distances,
+            storesLoading: false,
+            locationServiceable: false,
+            products: const [],
+            categories: const ['All'],
+            segments: const [],
+            loading: false,
+            error: null,
+            clearLoadStartedAt: true,
+            locationNote: null,
+            locationDeniedForever: false,
+            locationServiceDisabled: false,
+          ),
+        );
+        return;
+      }
+
+      final nearest = serviceableStores.first;
+      Warehouse nextSelected;
+      if (selectNearest || state.selectedStore == null) {
+        nextSelected = nearest;
+      } else {
+        nextSelected = sortedStores.firstWhere(
+          (s) => s.id == state.selectedStore!.id,
+          orElse: () => nearest,
+        );
+      }
+
+      emit(
+        state.copyWith(
+          stores: sortedStores,
+          selectedStore: nextSelected,
+          nearestStoreId: nearest.id,
+          storeDistancesKm: distances,
+          storesLoading: false,
+          locationServiceable: true,
+          locationNote: null,
+          locationDeniedForever: false,
+          locationServiceDisabled: false,
+        ),
+      );
+      return;
+    }
+
+    final nearest = sortedStores.first;
+    final nearestId = distances.containsKey(nearest.id) ? nearest.id : null;
+
+    Warehouse nextSelected;
+    if (selectNearest || state.selectedStore == null) {
+      nextSelected = nearest;
+    } else {
+      // Preserve user's previously selected store if it is still active.
+      nextSelected = sortedStores.firstWhere(
+        (s) => s.id == state.selectedStore!.id,
+        orElse: () => nearest,
+      );
+    }
+
+    final locationNote = locResult.hasCoordinates
+        ? null
+        : (locResult.errorMessage != null
+            ? '${locResult.errorMessage} — showing ${nextSelected.name}'
+            : null);
+
+    emit(
+      state.copyWith(
+        stores: sortedStores,
+        selectedStore: nextSelected,
+        nearestStoreId: nearestId,
+        storeDistancesKm: distances,
+        storesLoading: false,
+        locationServiceable: true,
+        locationNote: locationNote,
+        locationDeniedForever: locResult.permissionDeniedForever,
+        locationServiceDisabled: locResult.serviceDisabled,
+      ),
+    );
+  }
+
+  /// Refresh active store list without overriding the user's selected store.
+  Future<void> refreshStores() async {
+    await _resolveStores(selectNearest: false);
+  }
+
+  /// Re-detect the nearest store from current GPS location and switch to it.
+  Future<void> detectNearestStore() async {
+    await _resolveStores(selectNearest: true);
+    if (isClosed) return;
+    final store = state.selectedStore;
+    if (store != null) {
+      await _applySelectedStoreInventory(store);
+    }
+  }
+
+  /// Manually select a store and immediately display only its available products.
+  Future<void> selectStore(Warehouse store) async {
+    if (state.selectedStore?.id == store.id && state.products.isNotEmpty) {
+      return;
+    }
+    emit(
+      state.copyWith(
+        selectedStore: store,
+        category: 'All',
+        clearOpenedCategory: true,
+      ),
+    );
+    await _applySelectedStoreInventory(store);
+  }
+
+  Future<void> _applySelectedStoreInventory(Warehouse store) async {
+    if (_repository is! SupabaseCatalogRepository) return;
+
+    final startedAt = DateTime.now();
+    emit(
+      state.copyWith(
+        loading: true,
+        error: null,
+        loadStartedAt: startedAt,
+      ),
+    );
+    try {
+      await _repository.filterByWarehouse(store.id);
+      if (isClosed) return;
+      final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+      final segments = _repository.segments;
+      final selectedSeg = segments.any((s) => s.name == state.selectedSegment)
+          ? state.selectedSegment
+          : (segments.isNotEmpty ? segments.first.name : state.selectedSegment);
+      emit(
+        state.copyWith(
+          products: _repository.products,
+          categories: _repository.categories,
+          segments: segments,
+          categoryImages: _repository.categoryImages,
+          selectedSegment: selectedSeg,
+          category: 'All',
+          clearOpenedCategory: true,
+          loading: false,
+          error: null,
+          clearLoadStartedAt: true,
+          lastLoadMs: elapsedMs,
+        ),
+      );
+    } on CatalogUnavailable catch (error) {
+      debugPrint('[Catalog] $error');
+      if (!isClosed) {
+        final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+        emit(
+          state.copyWith(
+            loading: false,
+            error: error.message,
+            clearLoadStartedAt: true,
+            lastLoadMs: elapsedMs,
+          ),
+        );
+      }
+    } catch (error, stack) {
+      debugPrint('[Catalog] Store switch failed: $error\n$stack');
+      if (!isClosed) {
+        final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+        emit(
+          state.copyWith(
+            loading: false,
+            error: 'Could not load products for ${store.name}.',
+            clearLoadStartedAt: true,
+            lastLoadMs: elapsedMs,
+          ),
+        );
+      }
+    }
   }
 
   Future<void> loadFromSupabase() async {
     if (_repository is! SupabaseCatalogRepository) {
       emit(state.copyWith(loading: false, error: null, clearLoadStartedAt: true));
+      return;
+    }
+
+    // If stores haven't been loaded yet (e.g. cold-start retry after offline),
+    // fetch them first while preserving any already selected store.
+    if (state.stores.isEmpty) {
+      await _resolveStores(selectNearest: state.selectedStore == null);
+      if (isClosed) return;
+    }
+
+    if (!state.locationServiceable) {
+      emit(state.copyWith(loading: false, clearLoadStartedAt: true));
       return;
     }
 
@@ -79,14 +646,15 @@ class CatalogCubit extends Cubit<CatalogState> {
       ),
     );
     try {
-      await _repository.refresh();
+      await _repository.refresh(warehouseId: state.selectedStore?.id);
       if (isClosed) return;
       final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
       debugPrint('[Catalog] Loaded in ${elapsedMs}ms');
       final segments = _repository.segments;
-      final selected = segments.any((segment) => segment.name == state.selectedSegment)
-          ? state.selectedSegment
-          : (segments.isNotEmpty ? segments.first.name : state.selectedSegment);
+      final selected =
+          segments.any((segment) => segment.name == state.selectedSegment)
+              ? state.selectedSegment
+              : (segments.isNotEmpty ? segments.first.name : state.selectedSegment);
       emit(
         state.copyWith(
           products: _repository.products,

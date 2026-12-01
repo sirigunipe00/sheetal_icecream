@@ -30,6 +30,7 @@ class Product extends Equatable {
     this.key,
     this.bestSellerRank,
     this.variants = const [],
+    this.inStock = true,
   });
 
   final int id;
@@ -43,6 +44,26 @@ class Product extends Equatable {
   final String? key;
   final int? bestSellerRank;
   final List<ProductVariant> variants;
+  final bool inStock;
+
+  bool get isOutOfStock => !inStock;
+
+  Product copyWith({bool? inStock}) {
+    return Product(
+      id: id,
+      name: name,
+      unit: unit,
+      price: price,
+      category: category,
+      image: image,
+      description: description,
+      isNew: isNew,
+      key: key,
+      bestSellerRank: bestSellerRank,
+      variants: variants,
+      inStock: inStock ?? this.inStock,
+    );
+  }
 
   bool get hasVariants => variants.length > 1;
 
@@ -109,6 +130,17 @@ class Product extends Equatable {
   }
 
   @override
-  List<Object?> get props =>
-      [id, name, unit, price, category, image, isNew, key, bestSellerRank, variants];
+  List<Object?> get props => [
+        id,
+        name,
+        unit,
+        price,
+        category,
+        image,
+        isNew,
+        key,
+        bestSellerRank,
+        variants,
+        inStock,
+      ];
 }

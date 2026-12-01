@@ -1,8 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
+import 'package:sheetal_icecream/data/admin/warehouse_reports_repository.dart';
 import 'package:sheetal_icecream/data/models/order.dart';
+import 'package:sheetal_icecream/data/models/order_notification.dart';
 import 'package:sheetal_icecream/features/cart/cubit/orders_cubit.dart';
+import 'package:sheetal_icecream/features/orders/presentation/invoice_screen.dart';
 import 'package:sheetal_icecream/features/orders/presentation/order_date_filter.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
 
@@ -15,6 +20,8 @@ class AdminOrdersScreen extends StatefulWidget {
 
 class _AdminOrdersScreenState extends State<AdminOrdersScreen> {
   List<CustomerOrder> _orders = [];
+  List<OrderNotification> _notifications = [];
+  RealtimeChannel? _notifChannel;
   bool _loading = true;
   String? _remoteError;
 
@@ -25,6 +32,212 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen> {
   void initState() {
     super.initState();
     _loadOrders();
+    _loadNotifications();
+    _watchNotifications();
+  }
+
+  @override
+  void dispose() {
+    if (_notifChannel != null && SupabaseGate.ready) {
+      Supabase.instance.client.removeChannel(_notifChannel!);
+    }
+    super.dispose();
+  }
+
+  void _watchNotifications() {
+    if (!SupabaseGate.ready) return;
+    _notifChannel = Supabase.instance.client
+        .channel('admin-order-notifications')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'order_notifications',
+          callback: (payload) {
+            if (!mounted) return;
+            _loadNotifications();
+            _loadOrders();
+            final title = payload.newRecord['title']?.toString();
+            if (title != null && title.isNotEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(title),
+                  behavior: SnackBarBehavior.floating,
+                  backgroundColor: AppColors.royalPurple,
+                ),
+              );
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  Future<void> _loadNotifications() async {
+    final list = await WarehouseReportsRepository.instance.fetchNotifications(
+      roles: const ['admin', 'store'],
+    );
+    if (mounted) setState(() => _notifications = list);
+  }
+
+  Future<void> _respondStore(CustomerOrder order, String action) async {
+    String? reason;
+    if (action == 'reject') {
+      final ctrl = TextEditingController();
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Reject Order #${order.orderNumber}?'),
+          content: TextField(
+            controller: ctrl,
+            decoration: const InputDecoration(
+              labelText: 'Reason (e.g. out of stock)',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              child: const Text('Reject'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+      reason = ctrl.text;
+    }
+
+    try {
+      final res = await WarehouseReportsRepository.instance.storeRespondOrder(
+        orderId: order.id,
+        action: action,
+        reason: reason,
+      );
+      if (!mounted) return;
+      final msg = res.action == 'reassigned'
+          ? 'Reassigned to ${res.newWarehouseName ?? "another store"}'
+          : res.action == 'accepted'
+              ? 'Order #${order.orderNumber} accepted by store'
+              : 'Order #${order.orderNumber} rejected';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
+      );
+      _loadOrders();
+      _loadNotifications();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Store action failed: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  void _openNotificationsSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: SizedBox(
+            height: MediaQuery.sizeOf(ctx).height * 0.65,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 14, 12, 8),
+                  child: Row(
+                    children: [
+                      const Text(
+                        'Order Notifications',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.royalPurple,
+                        ),
+                      ),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: () async {
+                          await WarehouseReportsRepository.instance
+                              .markAllNotificationsRead();
+                          await _loadNotifications();
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        },
+                        child: const Text('Mark all read'),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: _notifications.isEmpty
+                      ? const Center(
+                          child: Text(
+                            'No notifications yet.',
+                            style: TextStyle(color: AppColors.softMuted),
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.all(14),
+                          itemCount: _notifications.length,
+                          separatorBuilder: (_, _) => const Divider(height: 12),
+                          itemBuilder: (_, i) {
+                            final n = _notifications[i];
+                            return ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: CircleAvatar(
+                                backgroundColor: n.isRead
+                                    ? AppColors.linePink
+                                    : AppColors.primary.withValues(alpha: 0.15),
+                                child: Icon(
+                                  n.recipientRole == 'store'
+                                      ? Icons.storefront_rounded
+                                      : Icons.notifications_active_rounded,
+                                  size: 18,
+                                  color: AppColors.primary,
+                                ),
+                              ),
+                              title: Text(
+                                n.title,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: n.isRead
+                                      ? FontWeight.w600
+                                      : FontWeight.w800,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '${n.body}\n${n.recipientRole.toUpperCase()}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.softMuted,
+                                ),
+                              ),
+                              onTap: () async {
+                                if (!n.isRead) {
+                                  await WarehouseReportsRepository.instance
+                                      .markNotificationRead(n.id);
+                                  _loadNotifications();
+                                }
+                              },
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _loadOrders() async {
@@ -83,7 +296,7 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen> {
           orderNumber: s.number,
           userId: 'local_device',
           status: 'placed',
-          paymentMethod: s.payment.toLowerCase().contains('cash') ? 'cod' : 'online',
+          paymentMethod: 'online',
           paymentStatus: 'pending',
           subtotal: s.total,
           deliveryFee: 0,
@@ -126,9 +339,48 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen> {
           ),
         ),
         actions: [
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              IconButton(
+                tooltip: 'Order Notifications',
+                onPressed: _openNotificationsSheet,
+                icon: const Icon(
+                  Icons.notifications_outlined,
+                  color: AppColors.royalPurple,
+                ),
+              ),
+              if (_notifications.any((n) => !n.isRead))
+                Positioned(
+                  right: 8,
+                  top: 8,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '${_notifications.where((n) => !n.isRead).length}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
           IconButton(
             tooltip: 'Refresh',
-            onPressed: _loadOrders,
+            onPressed: () {
+              _loadOrders();
+              _loadNotifications();
+            },
             icon: const Icon(Icons.refresh_rounded, color: AppColors.royalPurple),
           ),
         ],
@@ -189,7 +441,7 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen> {
               color: AppColors.primary,
               child: _loading
                   ? const Center(
-                      child: CircularProgressIndicator(color: AppColors.primary),
+                      child: IceCreamLoader(label: 'Loading orders…'),
                     )
                   : filtered.isEmpty
                       ? _buildEmptyState()
@@ -201,7 +453,22 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen> {
                             final order = filtered[index];
                             return _AdminOrderCard(
                               order: order,
-                              onStatusChanged: (newStatus) => _changeStatus(order, newStatus),
+                              onStatusChanged: (newStatus) =>
+                                  _changeStatus(order, newStatus),
+                              onStoreAccept: () =>
+                                  _respondStore(order, 'accept'),
+                              onStoreReject: () =>
+                                  _respondStore(order, 'reject'),
+                              onOpenInvoice: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => OrderInvoiceScreen(
+                                      orderId: order.id,
+                                      fallbackOrder: order,
+                                    ),
+                                  ),
+                                );
+                              },
                             );
                           },
                         ),
@@ -249,7 +516,7 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen> {
           hasFilter
               ? 'Select another date range or tap clear to view all orders.'
               : (_remoteError == null
-                  ? 'Customer orders placed via COD will appear here.'
+                  ? 'Customer orders will appear here once paid online.'
                   : 'Could not load orders from Supabase:\n$_remoteError'),
           textAlign: TextAlign.center,
           style: const TextStyle(
@@ -281,10 +548,16 @@ class _AdminOrderCard extends StatelessWidget {
   const _AdminOrderCard({
     required this.order,
     required this.onStatusChanged,
+    required this.onStoreAccept,
+    required this.onStoreReject,
+    required this.onOpenInvoice,
   });
 
   final CustomerOrder order;
   final ValueChanged<String> onStatusChanged;
+  final VoidCallback onStoreAccept;
+  final VoidCallback onStoreReject;
+  final VoidCallback onOpenInvoice;
 
   void _showStatusDialog(BuildContext context) {
     const statuses = [
@@ -439,7 +712,7 @@ class _AdminOrderCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
-                  order.paymentMethod.toUpperCase(),
+                  '${order.paymentMethod.toUpperCase()} · ${order.paymentStatusLabel.toUpperCase()}',
                   style: const TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w800,
@@ -544,28 +817,87 @@ class _AdminOrderCard extends StatelessWidget {
             const SizedBox(height: 10),
           ],
 
-          // Total
+          // Total & Invoice
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
-                'Grand Total',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.softMuted,
-                ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Grand Total',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.softMuted,
+                    ),
+                  ),
+                  if (order.warehouseName != null &&
+                      order.warehouseName!.isNotEmpty)
+                    Text(
+                      'Store: ${order.warehouseName} · ${order.storeStatus.toUpperCase()}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.royalPurple,
+                      ),
+                    ),
+                ],
               ),
-              Text(
-                '₹${order.total}',
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w900,
-                  color: AppColors.primary,
-                ),
+              Row(
+                children: [
+                  TextButton.icon(
+                    onPressed: onOpenInvoice,
+                    icon: const Icon(Icons.receipt_outlined, size: 16),
+                    label: const Text('Invoice'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.royalPurple,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                  ),
+                  Text(
+                    '₹${order.total}',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w900,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
+
+          if (order.isActive &&
+              order.storeStatus.toLowerCase() == 'pending') ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onStoreReject,
+                    icon: const Icon(Icons.close_rounded, size: 16),
+                    label: const Text('Reject'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFDC2626),
+                      side: const BorderSide(color: Color(0xFFFCA5A5)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: onStoreAccept,
+                    icon: const Icon(Icons.check_rounded, size: 16),
+                    label: const Text('Accept Order'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF16A34A),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

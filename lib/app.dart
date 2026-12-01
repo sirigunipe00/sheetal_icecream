@@ -36,11 +36,11 @@ class _SheetalAppState extends State<SheetalApp> {
     _ordersCubit = OrdersCubit();
     _shellCubit = ShellCubit();
 
-    // Whenever catalog finishes loading or refreshes products,
-    // refresh the cart so CartLine items match loaded products immediately!
+    // Whenever catalog finishes loading or switches stores,
+    // keep in-stock cart items and remove items unavailable at the new store.
     _catalogSubscription = _catalogCubit.stream.listen((state) {
-      if (state.products.isNotEmpty) {
-        _cartCubit.republish();
+      if (!state.loading && state.products.isNotEmpty) {
+        _cartCubit.reconcileWithCatalog();
       }
     });
   }

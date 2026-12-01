@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/core/widgets/product_asset_registry.dart';
 import 'package:sheetal_icecream/data/models/product.dart';
 
@@ -155,15 +156,8 @@ class _ProductImageState extends State<ProductImage> {
         loadingBuilder: widget.showProgress
             ? (context, child, progress) {
                 if (progress == null) return child;
-                return Center(
-                  child: SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: widget.color,
-                    ),
-                  ),
+                return const Center(
+                  child: IceCreamLoader.small(size: 28),
                 );
               }
             : null,

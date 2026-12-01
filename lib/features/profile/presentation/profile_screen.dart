@@ -1,10 +1,16 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
-import 'package:sheetal_icecream/features/auth/presentation/auth_bottom_sheet.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
+import 'package:sheetal_icecream/core/widgets/swipe_to_home.dart';
 import 'package:sheetal_icecream/features/address/presentation/saved_addresses_sheet.dart';
+import 'package:sheetal_icecream/features/auth/presentation/auth_bottom_sheet.dart';
 import 'package:sheetal_icecream/features/profile/presentation/user_orders_screen.dart';
+import 'package:sheetal_icecream/features/shell/cubit/shell_cubit.dart';
+import 'package:sheetal_icecream/features/shell/cubit/shell_state.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -16,6 +22,7 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   StreamSubscription<AuthState>? _authSub;
+  String? _dbFullName;
 
   User? get _currentUser {
     if (!SupabaseGate.ready) return null;
@@ -25,10 +32,49 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void initState() {
     super.initState();
+    _loadDbProfile();
     if (!SupabaseGate.ready) return;
     _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((_) {
+      _loadDbProfile();
       if (mounted) setState(() {});
     });
+  }
+
+  Future<void> _loadDbProfile() async {
+    if (!SupabaseService.instance.isSignedIn) {
+      if (mounted && _dbFullName != null) {
+        setState(() => _dbFullName = null);
+      }
+      return;
+    }
+    final row = await SupabaseService.instance.fetchUserProfile();
+    if (!mounted) return;
+    final name = row?['full_name']?.toString().trim();
+    if (name != null && name.isNotEmpty) {
+      setState(() => _dbFullName = name);
+    }
+  }
+
+  Future<void> _openEditProfile(
+    BuildContext context, {
+    required String currentName,
+    required String currentPhone,
+    required String email,
+  }) async {
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _EditProfileSheet(
+        initialName: currentName,
+        initialPhone: currentPhone,
+        email: email,
+      ),
+    );
+    if (saved == true && mounted) {
+      await _loadDbProfile();
+      if (mounted) setState(() {});
+    }
   }
 
   @override
@@ -41,250 +87,256 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Widget build(BuildContext context) {
     final user = _currentUser;
     final isLoggedIn = user != null;
-    final displayName = user?.userMetadata?['display_name'] as String? ??
-        user?.email?.split('@').first ??
-        'Guest';
-    final email = user?.email ?? 'Not signed in';
+    final metaName = (user?.userMetadata?['full_name'] as String?)?.trim() ??
+        (user?.userMetadata?['display_name'] as String?)?.trim();
+    final displayName = (_dbFullName != null && _dbFullName!.isNotEmpty)
+        ? _dbFullName!
+        : ((metaName != null && metaName.isNotEmpty)
+            ? metaName
+            : (user?.email?.split('@').first ?? 'Guest'));
+    final phone = (user?.userMetadata?['phone'] as String?)?.trim() ?? '';
+    final email = user?.email ?? 'Sign in to sync your cart & track orders';
 
-    return DecoratedBox(
-      decoration: const BoxDecoration(gradient: AppColors.pageGradient),
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
+    return SwipeToHome(
+      child: DecoratedBox(
+        decoration: const BoxDecoration(gradient: AppColors.pageGradient),
+        child: Scaffold(
           backgroundColor: Colors.transparent,
-          elevation: 0,
-          iconTheme: const IconThemeData(color: AppColors.royalPurple),
-          title: const Text(
-            'Profile',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              color: AppColors.royalPurple,
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            leading: IconButton(
+              tooltip: 'Back to Home',
+              onPressed: () =>
+                  context.read<ShellCubit>().select(AppTab.home),
+              icon: const Icon(
+                Icons.arrow_back_ios_new_rounded,
+                color: AppColors.royalPurple,
+                size: 20,
+              ),
             ),
           ),
-          centerTitle: false,
-        ),
-        body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // User Header Card
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppColors.borderPink),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppColors.primary.withValues(alpha: 0.05),
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 1. Brand Gradient Hero Card
+                _ProfileHeroCard(
+                  isLoggedIn: isLoggedIn,
+                  displayName: displayName,
+                  email: email,
+                  phone: phone,
+                  onEdit: isLoggedIn
+                      ? () => _openEditProfile(
+                            context,
+                            currentName: displayName,
+                            currentPhone: phone,
+                            email: email,
+                          )
+                      : null,
+                  onSignIn: () => AuthBottomSheet.show(
+                    context,
+                    onSuccess: () {
+                      _loadDbProfile();
+                      if (mounted) setState(() {});
+                    },
                   ),
-                ],
-              ),
-              child: Row(
+                ),
+
+              const SizedBox(height: 16),
+
+              // 2. Quick-Action 3-Card Row (Blinkit / Zepto style)
+              Row(
                 children: [
-                  // Avatar
-                  Container(
-                    width: 58,
-                    height: 58,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: isLoggedIn ? AppColors.brandGradient : null,
-                      color: isLoggedIn ? null : const Color(0xFFF3E5F5),
-                    ),
-                    child: Center(
-                      child: isLoggedIn
-                          ? Text(
-                              displayName.isNotEmpty ? displayName[0].toUpperCase() : 'U',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            )
-                          : const Icon(
-                              Icons.person_outline_rounded,
-                              color: AppColors.primary,
-                              size: 30,
-                            ),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-
-                  // Info
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Flexible(
-                              child: Text(
-                                isLoggedIn ? displayName : 'Guest User',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 17,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppColors.deepInk,
-                                ),
-                              ),
-                            ),
-                            if (isLoggedIn) ...[
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: AppColors.royalPurple.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: const Text(
-                                  'MEMBER',
-                                  style: TextStyle(
-                                    fontSize: 8.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppColors.royalPurple,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          isLoggedIn ? email : 'Sign in to sync your cart & track orders',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: AppColors.softMuted,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
+                    child: _QuickActionCard(
+                      icon: Icons.receipt_long_rounded,
+                      label: 'Orders',
+                      tint: AppColors.primary,
+                      onTap: () => _showOrders(context),
                     ),
                   ),
-
-                  // Action Button
-                  if (!isLoggedIn)
-                    ElevatedButton(
-                      onPressed: () {
-                        AuthBottomSheet.show(context, onSuccess: () {
-                          setState(() {});
-                        });
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        elevation: 0,
-                      ),
-                      child: const Text(
-                        'Sign In',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                      ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _QuickActionCard(
+                      icon: Icons.location_on_rounded,
+                      label: 'Addresses',
+                      tint: const Color(0xFF7C3AED),
+                      onTap: () => _openAddresses(context, isLoggedIn),
                     ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _QuickActionCard(
+                      icon: Icons.headset_mic_rounded,
+                      label: 'Support',
+                      tint: const Color(0xFF0F766E),
+                      onTap: () => _showHelpSupport(context),
+                    ),
+                  ),
                 ],
               ),
-            ),
 
-            const SizedBox(height: 22),
+              const SizedBox(height: 22),
 
-            // Account & Orders
-            const Text(
-              'ACCOUNT & ORDERS',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                color: AppColors.softMuted,
-                letterSpacing: 0.8,
+              // 3. Grouped Section: Account & Orders
+              const _SectionLabel('ACCOUNT & ORDERS'),
+              const SizedBox(height: 8),
+              _GroupedCard(
+                children: [
+                  if (isLoggedIn) ...[
+                    _MenuRow(
+                      icon: Icons.edit_outlined,
+                      iconBg: const Color(0xFFFFF1F2),
+                      iconColor: AppColors.primary,
+                      title: 'Edit profile',
+                      subtitle: 'Update your name & phone number',
+                      onTap: () => _openEditProfile(
+                        context,
+                        currentName: displayName,
+                        currentPhone: phone,
+                        email: email,
+                      ),
+                    ),
+                    const _RowDivider(),
+                  ],
+                  _MenuRow(
+                    icon: Icons.receipt_long_rounded,
+                    iconBg: const Color(0xFFFFEEF6),
+                    iconColor: AppColors.primary,
+                    title: 'Order history & invoices',
+                    subtitle: 'Track deliveries & download tax invoices',
+                    onTap: () => _showOrders(context),
+                  ),
+                  const _RowDivider(),
+                  _MenuRow(
+                    icon: Icons.location_on_outlined,
+                    iconBg: const Color(0xFFF3E8FF),
+                    iconColor: const Color(0xFF7C3AED),
+                    title: 'Saved addresses',
+                    subtitle: 'Manage home, work & delivery pins',
+                    onTap: () => _openAddresses(context, isLoggedIn),
+                  ),
+                ],
               ),
-            ),
-            const SizedBox(height: 10),
 
-            _MenuTile(
-              icon: Icons.receipt_long_rounded,
-              title: 'Order history',
-              subtitle: 'Past ice cream orders & receipts',
-              onTap: () => _showOrders(context),
-            ),
-            _MenuTile(
-              icon: Icons.location_on_outlined,
-              title: 'Saved addresses',
-              subtitle: 'Manage delivery locations',
-              onTap: () {
-                if (!isLoggedIn) {
-                  AuthBottomSheet.show(context, onSuccess: () => setState(() {}));
-                } else {
-                  SavedAddressesSheet.show(context);
-                }
-              },
-            ),
-            const SizedBox(height: 18),
+              const SizedBox(height: 18),
 
-            const Text(
-              'PREFERENCES & SUPPORT',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                color: AppColors.softMuted,
-                letterSpacing: 0.8,
+              // 4. Grouped Section: Support & Heritage
+              const _SectionLabel('SUPPORT & INFORMATION'),
+              const SizedBox(height: 8),
+              _GroupedCard(
+                children: [
+                  _MenuRow(
+                    icon: Icons.headset_mic_outlined,
+                    iconBg: const Color(0xFFE6F7F5),
+                    iconColor: const Color(0xFF0F766E),
+                    title: 'Help & 24×7 support',
+                    subtitle: 'Instant melt replacement · +91 73000 51000',
+                    onTap: () => _showHelpSupport(context),
+                  ),
+                  const _RowDivider(),
+                  _MenuRow(
+                    icon: Icons.icecream_outlined,
+                    iconBg: const Color(0xFFFFF4E5),
+                    iconColor: const Color(0xFFD97706),
+                    title: 'About Sheetal Ice Cream',
+                    subtitle: '32+ years of 100% pure dairy heritage',
+                    onTap: () => _showAboutSheetal(context),
+                  ),
+                ],
               ),
-            ),
-            const SizedBox(height: 10),
 
-            _MenuTile(
-              icon: Icons.headset_mic_outlined,
-              title: 'Help & support',
-              subtitle: 'Customer care: +91 73000 51000',
-              onTap: () => _showHelpSupport(context),
-            ),
-            _MenuTile(
-              icon: Icons.info_outline_rounded,
-              title: 'About Sheetal Ice Cream',
-              subtitle: '32+ years of pure dairy heritage',
-              onTap: () => _showAboutSheetal(context),
-            ),
+              const SizedBox(height: 22),
 
-            // Log Out Button (Only visible if logged in)
-            if (isLoggedIn)
-              Center(
-                child: TextButton.icon(
-                  onPressed: () async {
-                    await Supabase.instance.client.auth.signOut();
-                    if (mounted) {
+              // 5. Log Out Button (full-width clean card button)
+              if (isLoggedIn) ...[
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      await Supabase.instance.client.auth.signOut();
+                      if (!mounted) return;
                       setState(() {});
-                      ScaffoldMessenger.of(context).showSnackBar(
+                      messenger.showSnackBar(
                         const SnackBar(
                           content: Text('Logged out successfully'),
                           behavior: SnackBarBehavior.floating,
                         ),
                       );
-                    }
-                  },
-                  icon: const Icon(Icons.logout_rounded, size: 16, color: Color(0xFFE53935)),
-                  label: const Text(
-                    'Log out',
-                    style: TextStyle(
+                    },
+                    icon: const Icon(
+                      Icons.logout_rounded,
+                      size: 18,
                       color: Color(0xFFE53935),
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
+                    ),
+                    label: const Text(
+                      'Log out',
+                      style: TextStyle(
+                        color: Color(0xFFE53935),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      side: const BorderSide(color: Color(0xFFFFCDD2)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
                     ),
                   ),
                 ),
+                const SizedBox(height: 22),
+              ],
+
+              // 6. Subtle Brand Footer
+              Center(
+                child: Column(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.asset(
+                        'assets/images/sheetal_mart_logo.jpeg',
+                        height: 36,
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Sheetal Ice Cream · 100% Pure Milk',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.softMuted,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-          ],
+            ],
+          ),
         ),
       ),
-    ),
-  );
-}
+      ),
+    );
+  }
+
+  void _openAddresses(BuildContext context, bool isLoggedIn) {
+    if (!isLoggedIn) {
+      AuthBottomSheet.show(
+        context,
+        onSuccess: () {
+          if (mounted) setState(() {});
+        },
+      );
+    } else {
+      SavedAddressesSheet.show(context);
+    }
+  }
 
   void _showOrders(BuildContext context) {
     Navigator.of(context).push(
@@ -296,37 +348,78 @@ class _ProfileScreenState extends State<ProfileScreen> {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (_) => Container(
+      builder: (ctx) => Container(
         decoration: const BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
         ),
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.fromLTRB(24, 14, 24, 28),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 16),
+                decoration: BoxDecoration(
+                  color: Colors.grey.withValues(alpha: 0.3),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
             const Text(
               'Help & Support',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: AppColors.royalPurple),
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: AppColors.royalPurple,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Need assistance with your Sheetal Ice Cream order? We are here 24×7 with our instant melt replacement guarantee.',
+              style: TextStyle(
+                fontSize: 13,
+                color: AppColors.softMuted,
+                height: 1.45,
+              ),
             ),
             const SizedBox(height: 14),
-            const Text(
-              'Need assistance with your Sheetal Ice Cream order? We are here 24x7 with our instant melt replacement guarantee.',
-              style: TextStyle(fontSize: 13, color: AppColors.softMuted, height: 1.4),
+            _SupportTile(
+              icon: Icons.phone_rounded,
+              color: AppColors.primary,
+              title: 'Customer Care',
+              value: '+91 73000 51000',
+              onCopy: () async {
+                await Clipboard.setData(
+                  const ClipboardData(text: '+91 73000 51000'),
+                );
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Phone number copied')),
+                );
+              },
             ),
-            const SizedBox(height: 16),
-            ListTile(
-              leading: const Icon(Icons.phone_rounded, color: AppColors.primary),
-              title: const Text('Customer Care', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-              subtitle: const Text('+91 73000 51000', style: TextStyle(fontSize: 13)),
+            const SizedBox(height: 8),
+            _SupportTile(
+              icon: Icons.email_outlined,
+              color: AppColors.royalPurple,
+              title: 'Email Support',
+              value: 'chatwithus@sheetalfoodworld.com',
+              onCopy: () async {
+                await Clipboard.setData(
+                  const ClipboardData(text: 'chatwithus@sheetalfoodworld.com'),
+                );
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Support email copied')),
+                );
+              },
             ),
-            ListTile(
-              leading: const Icon(Icons.email_outlined, color: AppColors.royalPurple),
-              title: const Text('Email Support', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-              subtitle: const Text('chatwithus@sheetalfoodworld.com', style: TextStyle(fontSize: 13)),
-            ),
-            const SizedBox(height: 10),
           ],
         ),
       ),
@@ -342,21 +435,68 @@ class _ProfileScreenState extends State<ProfileScreen> {
           color: Colors.white,
           borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
         ),
-        padding: const EdgeInsets.all(24),
-        child: const Column(
+        padding: const EdgeInsets.fromLTRB(24, 14, 24, 28),
+        child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'About Sheetal Ice Cream',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: AppColors.royalPurple),
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 16),
+                decoration: BoxDecoration(
+                  color: Colors.grey.withValues(alpha: 0.3),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
             ),
-            SizedBox(height: 12),
-            Text(
-              'Passion for Perfect Taste\n\nBorn from a passion for quality food, Sheetal offers delicious, authentic, and affordable ice creams made from 100% pure milk.\n\n• 32+ Years of Heritage\n• 100+ Exclusive Franchises\n• Pure Dairy Ingredients',
-              style: TextStyle(fontSize: 13.5, color: AppColors.deepInk, height: 1.6),
+            Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.asset(
+                    'assets/images/sheetal_mart_logo.jpeg',
+                    height: 44,
+                    width: 44,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'About Sheetal Ice Cream',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.royalPurple,
+                        ),
+                      ),
+                      Text(
+                        'Passion for Perfect Taste',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            SizedBox(height: 16),
+            const SizedBox(height: 14),
+            const Text(
+              'Born from a passion for quality food, Sheetal offers delicious, authentic, and affordable ice creams made from 100% pure milk.\n\n• 32+ Years of Heritage\n• 100+ Exclusive Franchises\n• Pure Dairy Ingredients',
+              style: TextStyle(
+                fontSize: 13.5,
+                color: AppColors.deepInk,
+                height: 1.6,
+              ),
+            ),
           ],
         ),
       ),
@@ -364,49 +504,639 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 }
 
-class _MenuTile extends StatelessWidget {
-  const _MenuTile({
+class _ProfileHeroCard extends StatelessWidget {
+  const _ProfileHeroCard({
+    required this.isLoggedIn,
+    required this.displayName,
+    required this.email,
+    this.phone = '',
+    this.onEdit,
+    required this.onSignIn,
+  });
+
+  final bool isLoggedIn;
+  final String displayName;
+  final String email;
+  final String phone;
+  final VoidCallback? onEdit;
+  final VoidCallback onSignIn;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        gradient: AppColors.brandGradient,
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primary.withValues(alpha: 0.24),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Stack(
+        children: [
+          // Subtle decorative ice cream watermark on the right
+          Positioned(
+            right: -14,
+            bottom: -14,
+            child: Opacity(
+              opacity: 0.16,
+              child: Image.asset(
+                'assets/images/Boll-Top-Cone.png',
+                width: 108,
+                height: 108,
+                fit: BoxFit.contain,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(18),
+            child: Row(
+              children: [
+                // Crisp avatar with white ring
+                Container(
+                  width: 62,
+                  height: 62,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.white.withValues(alpha: 0.22),
+                    border: Border.all(color: Colors.white, width: 2.5),
+                  ),
+                  alignment: Alignment.center,
+                  child: isLoggedIn
+                      ? Text(
+                          displayName.isNotEmpty
+                              ? displayName[0].toUpperCase()
+                              : 'U',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 26,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        )
+                      : const Icon(
+                          Icons.person_rounded,
+                          color: Colors.white,
+                          size: 32,
+                        ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (isLoggedIn)
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 4),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: const Text(
+                            'SHEETAL MEMBER',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ),
+                      Text(
+                        isLoggedIn ? displayName : 'Welcome, Guest!',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        email,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.white.withValues(alpha: 0.9),
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      if (isLoggedIn && phone.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          phone,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.white.withValues(alpha: 0.9),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                      if (!isLoggedIn) ...[
+                        const SizedBox(height: 10),
+                        ElevatedButton(
+                          onPressed: onSignIn,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: AppColors.primary,
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 18,
+                              vertical: 8,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: const Text(
+                            'Sign In / Join',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (isLoggedIn && onEdit != null)
+                  IconButton(
+                    tooltip: 'Edit profile',
+                    onPressed: onEdit,
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.white.withValues(alpha: 0.22),
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.edit_rounded, size: 18),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EditProfileSheet extends StatefulWidget {
+  const _EditProfileSheet({
+    required this.initialName,
+    required this.initialPhone,
+    required this.email,
+  });
+
+  final String initialName;
+  final String initialPhone;
+  final String email;
+
+  @override
+  State<_EditProfileSheet> createState() => _EditProfileSheetState();
+}
+
+class _EditProfileSheetState extends State<_EditProfileSheet> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _phoneCtrl;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initialName);
+    _phoneCtrl = TextEditingController(text: widget.initialPhone);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final name = _nameCtrl.text.trim();
+    final phone = _phoneCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = 'Please enter your full name.');
+      return;
+    }
+    if (phone.isNotEmpty && !RegExp(r'^[6-9]\d{9}$').hasMatch(phone)) {
+      setState(() => _error = 'Enter a valid 10-digit mobile number.');
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await SupabaseService.instance.updateUserProfile(
+        fullName: name,
+        phone: phone,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Profile updated successfully'),
+          backgroundColor: AppColors.deepInk,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: Container(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: AppColors.linePink,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Edit Profile',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.royalPurple,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: _saving ? null : () => Navigator.of(context).pop(),
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      color: AppColors.softMuted,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _nameCtrl,
+                textCapitalization: TextCapitalization.words,
+                decoration: InputDecoration(
+                  labelText: 'Full Name',
+                  prefixIcon: const Icon(
+                    Icons.person_outline_rounded,
+                    color: AppColors.primary,
+                  ),
+                  filled: true,
+                  fillColor: const Color(0xFFFFF8FC),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: AppColors.linePink),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: AppColors.linePink),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _phoneCtrl,
+                keyboardType: TextInputType.phone,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                maxLength: 10,
+                decoration: InputDecoration(
+                  labelText: 'Phone Number (optional)',
+                  counterText: '',
+                  prefixIcon: const Icon(
+                    Icons.phone_outlined,
+                    color: AppColors.primary,
+                  ),
+                  filled: true,
+                  fillColor: const Color(0xFFFFF8FC),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: AppColors.linePink),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: AppColors.linePink),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                initialValue: widget.email,
+                readOnly: true,
+                decoration: InputDecoration(
+                  labelText: 'Email',
+                  prefixIcon: const Icon(
+                    Icons.email_outlined,
+                    color: AppColors.softMuted,
+                  ),
+                  filled: true,
+                  fillColor: const Color(0xFFF3F4F6),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                  ),
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _error!,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFB91C1C),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 18),
+              SizedBox(
+                height: 48,
+                child: FilledButton(
+                  onPressed: _saving ? null : _save,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: _saving
+                      ? const IceCreamLoader.small(size: 24)
+                      : const Text(
+                          'Save Changes',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickActionCard extends StatelessWidget {
+  const _QuickActionCard({
     required this.icon,
+    required this.label,
+    required this.tint,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color tint;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: AppColors.borderPink.withValues(alpha: 0.7)),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+          child: Column(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: tint.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, color: tint, size: 20),
+              ),
+              const SizedBox(height: 7),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.deepInk,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
+          color: AppColors.softMuted,
+          letterSpacing: 0.8,
+        ),
+      ),
+    );
+  }
+}
+
+class _GroupedCard extends StatelessWidget {
+  const _GroupedCard({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.borderPink.withValues(alpha: 0.7)),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primary.withValues(alpha: 0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(children: children),
+    );
+  }
+}
+
+class _RowDivider extends StatelessWidget {
+  const _RowDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Divider(
+      height: 1,
+      indent: 66,
+      endIndent: 16,
+      color: AppColors.linePink,
+    );
+  }
+}
+
+class _MenuRow extends StatelessWidget {
+  const _MenuRow({
+    required this.icon,
+    required this.iconBg,
+    required this.iconColor,
     required this.title,
     required this.subtitle,
     required this.onTap,
   });
 
   final IconData icon;
+  final Color iconBg;
+  final Color iconColor;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: Colors.white,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: AppColors.borderPink.withValues(alpha: 0.6)),
-        ),
-        child: ListTile(
+    return Material(
+      color: Colors.transparent,
+      child: ListTile(
         onTap: onTap,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
         leading: Container(
-          width: 38,
-          height: 38,
+          width: 40,
+          height: 40,
           decoration: BoxDecoration(
-            color: AppColors.primary.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(10),
+            color: iconBg,
+            borderRadius: BorderRadius.circular(12),
           ),
-          child: Icon(icon, color: AppColors.primary, size: 20),
+          child: Icon(icon, color: iconColor, size: 20),
         ),
         title: Text(
           title,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.deepInk),
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: AppColors.deepInk,
+          ),
         ),
-        subtitle: Text(subtitle, style: const TextStyle(fontSize: 11, color: AppColors.softMuted)),
-        trailing: const Icon(Icons.chevron_right_rounded, size: 20, color: Colors.black26),
+        subtitle: Text(
+          subtitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            fontSize: 11.5,
+            color: AppColors.softMuted,
+          ),
+        ),
+        trailing: const Icon(
+          Icons.chevron_right_rounded,
+          size: 20,
+          color: Colors.black26,
+        ),
+      ),
+    );
+  }
+}
+
+class _SupportTile extends StatelessWidget {
+  const _SupportTile({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.value,
+    required this.onCopy,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String value;
+  final VoidCallback onCopy;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF8FC),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.borderPink),
+      ),
+      child: ListTile(
+        leading: Icon(icon, color: color),
+        title: Text(
+          title,
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+        ),
+        subtitle: Text(value, style: const TextStyle(fontSize: 12.5)),
+        trailing: IconButton(
+          tooltip: 'Copy',
+          onPressed: onCopy,
+          icon: Icon(Icons.copy_rounded, size: 18, color: color),
         ),
       ),
     );

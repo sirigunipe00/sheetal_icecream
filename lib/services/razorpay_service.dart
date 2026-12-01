@@ -45,6 +45,7 @@ class RazorpayService {
     required String sheetalOrderId,
     required String customerName,
     required String customerPhone,
+    VoidCallback? onVerifying,
   }) async {
     final session = await SupabaseService.instance.createRazorpaySession(
       orderId: sheetalOrderId,
@@ -59,6 +60,8 @@ class RazorpayService {
       customerName: customerName,
       customerPhone: customerPhone,
     );
+
+    onVerifying?.call();
 
     if (!checkout.success) {
       // Android often shows "Something went wrong" even after UPI success.

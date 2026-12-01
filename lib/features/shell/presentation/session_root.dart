@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/data/admin/admin_repository.dart';
 import 'package:sheetal_icecream/features/admin/presentation/admin_shell.dart';
 import 'package:sheetal_icecream/features/shell/presentation/app_shell.dart';
@@ -53,7 +54,7 @@ class _SessionRootState extends State<SessionRoot> {
   Widget build(BuildContext context) {
     if (_loading) {
       return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
+        body: Center(child: IceCreamLoader(label: 'Loading Sheetal…')),
       );
     }
     if (_isAdmin) return const AdminShell();

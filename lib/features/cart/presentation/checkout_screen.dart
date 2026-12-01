@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/data/models/user_address.dart';
 import 'package:sheetal_icecream/features/address/presentation/address_form_sheet.dart';
 import 'package:sheetal_icecream/features/address/presentation/saved_addresses_sheet.dart';
@@ -11,6 +12,7 @@ import 'package:sheetal_icecream/features/auth/presentation/auth_bottom_sheet.da
 import 'package:sheetal_icecream/data/models/order.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_cubit.dart';
 import 'package:sheetal_icecream/features/cart/cubit/orders_cubit.dart';
+import 'package:sheetal_icecream/features/catalog/cubit/catalog_cubit.dart';
 import 'package:sheetal_icecream/features/orders/presentation/order_tracking_screen.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_cubit.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_state.dart';
@@ -32,7 +34,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   List<UserAddress> _savedAddresses = [];
   bool _loadingAddresses = true;
   bool _submittingOrder = false;
-  String _payment = 'cod';
+  bool _checkingServiceability = false;
+  bool _addressServiceable = true;
+  String _loadingMessage = 'Preparing your order…';
+  static const String _payment = 'online';
   String? _nameError;
   String? _phoneError;
   String? _addressError;
@@ -54,24 +59,41 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     setState(() => _loadingAddresses = true);
     final list = await SupabaseService.instance.fetchAddresses();
     if (mounted) {
+      final homeSelected = context.read<CatalogCubit>().state.selectedAddress;
       setState(() {
         _savedAddresses = list;
         _loadingAddresses = false;
         if (list.isNotEmpty) {
-          // Pre-select default address if available, otherwise first address
-          final defaultAddr = list.firstWhere(
-            (a) => a.isDefault,
-            orElse: () => list.first,
-          );
-          _selectedAddress = defaultAddr;
-          if (_name.text.isEmpty) _name.text = defaultAddr.recipientName;
-          if (_phone.text.isEmpty) _phone.text = defaultAddr.phone;
+          // Prefer the address selected on Home if still saved; otherwise default/first.
+          final preferred = (homeSelected != null &&
+                  list.any((a) => a.id == homeSelected.id))
+              ? list.firstWhere((a) => a.id == homeSelected.id)
+              : list.firstWhere(
+                  (a) => a.isDefault,
+                  orElse: () => list.first,
+                );
+          _selectedAddress = preferred;
+          if (_name.text.isEmpty) _name.text = preferred.recipientName;
+          if (_phone.text.isEmpty) _phone.text = preferred.phone;
           _addressError = null;
         } else {
           _selectedAddress = null;
         }
       });
+      if (_selectedAddress != null) {
+        await _verifySelectedAddressServiceability(_selectedAddress!);
+      }
     }
+  }
+
+  Future<void> _verifySelectedAddressServiceability(UserAddress address) async {
+    setState(() => _checkingServiceability = true);
+    final ok = await context.read<CatalogCubit>().isAddressServiceable(address);
+    if (!mounted) return;
+    setState(() {
+      _checkingServiceability = false;
+      _addressServiceable = ok;
+    });
   }
 
   Future<void> _changeAddress() async {
@@ -87,6 +109,12 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         _phone.text = picked.phone;
         _addressError = null;
       });
+      await _verifySelectedAddressServiceability(picked);
+      if (!mounted) return;
+      // Sync selected delivery order location back to Home header.
+      context
+          .read<CatalogCubit>()
+          .selectDeliveryAddress(picked, updateNearestStore: false);
       // Refresh address list in background
       final list = await SupabaseService.instance.fetchAddresses();
       if (mounted) setState(() => _savedAddresses = list);
@@ -100,12 +128,18 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     );
     if (added != null && mounted) {
       await _loadAddresses();
+      if (!mounted) return;
       setState(() {
         _selectedAddress = added;
         _name.text = added.recipientName;
         _phone.text = added.phone;
         _addressError = null;
       });
+      await _verifySelectedAddressServiceability(added);
+      if (!mounted) return;
+      context
+          .read<CatalogCubit>()
+          .selectDeliveryAddress(added, updateNearestStore: false);
     }
   }
 
@@ -127,6 +161,18 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       if (_selectedAddress == null) return;
     }
 
+    if (!_addressServiceable) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Store is coming soon to this delivery address. Please choose a serviceable address.',
+          ),
+        ),
+      );
+      return;
+    }
+
     final name = _name.text.trim();
     final phone = _phone.text.trim();
     final nameError = name.isEmpty ? 'Please enter your name.' : null;
@@ -145,9 +191,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
     if (!mounted) return;
     final cart = context.read<CartCubit>().state;
+    final selectedStoreId =
+        context.read<CatalogCubit>().state.selectedStore?.id;
     if (cart.isEmpty) return;
 
-    setState(() => _submittingOrder = true);
+    setState(() {
+      _submittingOrder = true;
+      _loadingMessage = 'Preparing secure payment…';
+    });
 
     final active = await SupabaseService.instance.fetchActiveOrder();
     if (active != null) {
@@ -202,83 +253,76 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         lines: cart.lines,
         latitude: coords?.lat,
         longitude: coords?.lng,
+        warehouseId: selectedStoreId,
       );
 
       // Blinkit-style prepaid: open Razorpay before confirming the order.
-      if (_payment == 'online') {
-        final pay = await RazorpayService.instance.payForOrder(
-          sheetalOrderId: customerOrder.id,
-          customerName: name,
-          customerPhone: phone,
-        );
-        if (!mounted) return;
-        if (!pay.success) {
-          // Soft recovery: order may already be marked paid by reconcile.
-          final maybePaid =
-              await SupabaseService.instance.fetchOrderById(customerOrder.id);
+      final pay = await RazorpayService.instance.payForOrder(
+        sheetalOrderId: customerOrder.id,
+        customerName: name,
+        customerPhone: phone,
+        onVerifying: () {
           if (!mounted) return;
-          if (maybePaid?.paymentStatus.toLowerCase() == 'paid') {
-            await SupabaseService.instance.clearCart();
-            if (!mounted) return;
-            context.read<OrdersCubit>().add(maybePaid!.toStoreOrder());
-            context.read<CartCubit>().clear();
-            setState(() => _submittingOrder = false);
-            if (!mounted) return;
-            Navigator.of(context).pushReplacement(
-              MaterialPageRoute(
-                builder: (_) => OrderPlacedScreen(order: maybePaid),
-              ),
-            );
-            return;
-          }
+          setState(() {
+            _loadingMessage = 'Payment received!\nConfirming your order…';
+          });
+        },
+      );
+      if (!mounted) return;
+      if (!pay.success) {
+        // Soft recovery: order may already be marked paid by reconcile.
+        final maybePaid =
+            await SupabaseService.instance.fetchOrderById(customerOrder.id);
+        if (!mounted) return;
+        if (maybePaid?.paymentStatus.toLowerCase() == 'paid') {
+          await SupabaseService.instance.clearCart();
+          if (!mounted) return;
+          context.read<OrdersCubit>().add(maybePaid!.toStoreOrder());
+          context.read<CartCubit>().clear();
           setState(() => _submittingOrder = false);
-          final msg = pay.errorMessage ?? '';
-          final ambiguous = msg.toLowerCase().contains('something went wrong') ||
-              msg.toLowerCase().contains('try again later') ||
-              msg.toLowerCase().contains('confirmation failed');
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                ambiguous
-                    ? 'Payment status is unclear. If money was deducted, '
-                        'check Orders in a minute — we auto-confirm from Razorpay.'
-                    : (msg.isEmpty
-                        ? 'Payment failed. You can try again from checkout.'
-                        : msg),
-              ),
+          if (!mounted) return;
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute(
+              builder: (_) => OrderPlacedScreen(order: maybePaid),
             ),
           );
           return;
         }
-        // Refresh order so UI shows paid + placed.
-        final paid = await SupabaseService.instance.fetchOrderById(
-              customerOrder.id,
-            ) ??
-            customerOrder.copyWith(
-              status: 'placed',
-              paymentStatus: 'paid',
-            );
-        await SupabaseService.instance.clearCart();
-        if (!mounted) return;
-        context.read<OrdersCubit>().add(paid.toStoreOrder());
-        context.read<CartCubit>().clear();
         setState(() => _submittingOrder = false);
-        if (!mounted) return;
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => OrderPlacedScreen(order: paid)),
+        final msg = pay.errorMessage ?? '';
+        final ambiguous = msg.toLowerCase().contains('something went wrong') ||
+            msg.toLowerCase().contains('try again later') ||
+            msg.toLowerCase().contains('confirmation failed');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              ambiguous
+                  ? 'Payment status is unclear. If money was deducted, '
+                      'check Orders in a minute — we auto-confirm from Razorpay.'
+                  : (msg.isEmpty
+                      ? 'Payment failed. You can try again from checkout.'
+                      : msg),
+            ),
+          ),
         );
         return;
       }
-
+      // Refresh order so UI shows paid + placed.
+      final paid = await SupabaseService.instance.fetchOrderById(
+            customerOrder.id,
+          ) ??
+          customerOrder.copyWith(
+            status: 'placed',
+            paymentStatus: 'paid',
+          );
+      await SupabaseService.instance.clearCart();
       if (!mounted) return;
-      context.read<OrdersCubit>().add(customerOrder.toStoreOrder());
+      context.read<OrdersCubit>().add(paid.toStoreOrder());
       context.read<CartCubit>().clear();
       setState(() => _submittingOrder = false);
-
+      if (!mounted) return;
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(
-          builder: (_) => OrderPlacedScreen(order: customerOrder),
-        ),
+        MaterialPageRoute(builder: (_) => OrderPlacedScreen(order: paid)),
       );
     } catch (e) {
       debugPrint('[Order Save Error] Could not save to database: $e');
@@ -304,137 +348,256 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   @override
   Widget build(BuildContext context) {
     final cart = context.watch<CartCubit>().state;
-    return Scaffold(
-      backgroundColor: const Color(0xFFFFF8FC),
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        foregroundColor: AppColors.deepInk,
-        elevation: 0,
-        title: const Text(
-          'Checkout',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+    return PopScope(
+      canPop: !_submittingOrder,
+      child: Stack(
         children: [
-          const Text(
-            'Delivery address',
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
-          ),
-          const SizedBox(height: 8),
-          _deliveryAddressCard(),
-          const SizedBox(height: 14),
-          const Text(
-            'Recipient name',
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _name,
-            textCapitalization: TextCapitalization.words,
-            decoration: _field('Your name', _nameError),
-          ),
-          const SizedBox(height: 14),
-          const Text(
-            'Contact phone number',
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _phone,
-            keyboardType: TextInputType.number,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            maxLength: 10,
-            decoration: _field('10-digit mobile number', _phoneError),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Payment',
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
-          ),
-          const SizedBox(height: 8),
-          _PayOption(
-            label: 'Cash on Delivery',
-            selected: _payment == 'cod',
-            onTap: () => setState(() => _payment = 'cod'),
-          ),
-          const SizedBox(height: 8),
-          _PayOption(
-            label: 'Pay online (UPI / Card / Netbanking)',
-            selected: _payment == 'online',
-            onTap: () => setState(() => _payment = 'online'),
-          ),
-          if (_payment == 'online') ...[
-            const SizedBox(height: 6),
-            const Text(
-              'You will pay securely via Razorpay. Partners are notified only after payment succeeds.',
-              style: TextStyle(
-                fontSize: 12,
-                color: AppColors.softMuted,
-                fontWeight: FontWeight.w600,
-                height: 1.35,
+          Scaffold(
+            backgroundColor: const Color(0xFFFFF8FC),
+            appBar: AppBar(
+              backgroundColor: Colors.white,
+              foregroundColor: AppColors.deepInk,
+              elevation: 0,
+              title: const Text(
+                'Checkout',
+                style: TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
-          ],
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppColors.linePink),
-            ),
-            child: Column(
+            body: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
               children: [
-                _Row(label: 'Items (${cart.itemCount})', value: '₹${cart.subtotal}'),
-                _Row(
-                  label: 'Delivery',
-                  value: cart.deliveryFee == 0 ? 'FREE' : '₹${cart.deliveryFee}',
+                const Text(
+                  'Delivery address',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
                 ),
-                _Row(label: 'Handling fee', value: '₹${cart.handlingFee}'),
-                const Divider(),
-                _Row(label: 'Total', value: '₹${cart.total}', bold: true),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: AppColors.brandGradient,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                key: const Key('place-order'),
-                borderRadius: BorderRadius.circular(12),
-                onTap: (cart.isEmpty || _submittingOrder) ? null : _placeOrder,
-                child: SizedBox(
-                  height: 52,
-                  child: Center(
-                    child: _submittingOrder
-                        ? const SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.5,
-                              color: Colors.white,
+                const SizedBox(height: 8),
+                _deliveryAddressCard(),
+                if (!_addressServiceable && _selectedAddress != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF7ED),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFFED7AA)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.store_mall_directory_rounded,
+                          size: 20,
+                          color: Color(0xFFC2410C),
+                        ),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Text(
+                            'Store is coming soon to this delivery address. Please change to a serviceable address.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF9A3412),
+                              height: 1.35,
                             ),
-                          )
-                        : Text(
-                            'Place Order · ₹${cart.total}',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 16,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _changeAddress,
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppColors.primary,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            minimumSize: Size.zero,
+                          ),
+                          child: const Text(
+                            'Change',
+                            style: TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                const Text(
+                  'Recipient name',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _name,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: _field('Your name', _nameError),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Contact phone number',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _phone,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  maxLength: 10,
+                  decoration: _field('10-digit mobile number', _phoneError),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Payment',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                ),
+                const SizedBox(height: 8),
+                _PayOption(
+                  label: 'Pay online (UPI / Card / Netbanking)',
+                  selected: true,
+                  onTap: () {},
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'You will pay securely via Razorpay. Partners are notified only after payment succeeds.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.softMuted,
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.linePink),
+                  ),
+                  child: Column(
+                    children: [
+                      _Row(
+                        label: 'Items (${cart.itemCount})',
+                        value: '₹${cart.subtotal}',
+                      ),
+                      _Row(
+                        label: 'Delivery',
+                        value: cart.deliveryFee == 0
+                            ? 'FREE'
+                            : '₹${cart.deliveryFee}',
+                      ),
+                      _Row(
+                        label: 'Handling fee',
+                        value: '₹${cart.handlingFee}',
+                      ),
+                      const Divider(),
+                      _Row(
+                        label: 'Total',
+                        value: '₹${cart.total}',
+                        bold: true,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: (_addressServiceable && !_checkingServiceability)
+                        ? AppColors.brandGradient
+                        : null,
+                    color: (_addressServiceable && !_checkingServiceability)
+                        ? null
+                        : const Color(0xFFD1D5DB),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      key: const Key('place-order'),
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: (cart.isEmpty ||
+                              _submittingOrder ||
+                              _checkingServiceability ||
+                              !_addressServiceable)
+                          ? null
+                          : _placeOrder,
+                      child: SizedBox(
+                        height: 52,
+                        child: Center(
+                          child: Text(
+                            _checkingServiceability
+                                ? 'Checking delivery availability…'
+                                : (!_addressServiceable
+                                    ? 'Store Coming Soon to This Address'
+                                    : 'Place Order · ₹${cart.total}'),
+                            style: TextStyle(
+                              color: (_addressServiceable &&
+                                      !_checkingServiceability)
+                                  ? Colors.white
+                                  : const Color(0xFF4B5563),
+                              fontSize: 15.5,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_submittingOrder)
+            Positioned.fill(
+              child: AbsorbPointer(
+                child: Container(
+                  color: Colors.black.withValues(alpha: 0.48),
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.symmetric(horizontal: 28),
+                  child: Container(
+                    width: double.infinity,
+                    constraints: const BoxConstraints(maxWidth: 300),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 28,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(22),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.16),
+                          blurRadius: 24,
+                          offset: const Offset(0, 10),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const IceCreamLoader(size: 72),
+                        const SizedBox(height: 16),
+                        Text(
+                          _loadingMessage,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.royalPurple,
+                            height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Please wait, do not close or press back.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppColors.softMuted,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
         ],
       ),
     );
@@ -450,11 +613,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           border: Border.all(color: AppColors.linePink),
         ),
         child: const Center(
-          child: SizedBox(
-            width: 22,
-            height: 22,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
+          child: IceCreamLoader.small(size: 30),
         ),
       );
     }
@@ -658,8 +817,7 @@ class OrderPlacedScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final paymentLabel =
-        order.paymentMethod == 'cod' ? 'Cash on Delivery' : 'Online';
+    const paymentLabel = 'Online';
     final lines = order.items.isNotEmpty
         ? order.items
             .map((i) => '${i.quantity} × ${i.productName} (${i.unitLabel})')

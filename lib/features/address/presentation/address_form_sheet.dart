@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/data/models/user_address.dart';
 import 'package:sheetal_icecream/services/device_location.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
@@ -408,14 +409,7 @@ class _AddressFormSheetState extends State<AddressFormSheet> {
                     ),
                   ),
                   child: _loading
-                      ? const SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
+                      ? const IceCreamLoader.small(size: 26)
                       : Text(
                           _isEdit ? 'Update Address' : 'Save Address',
                           style: const TextStyle(
@@ -505,10 +499,7 @@ class _LocationDetectCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: detecting
-                    ? const Padding(
-                        padding: EdgeInsets.all(8),
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
+                    ? const Center(child: IceCreamLoader.small(size: 22))
                     : const Icon(
                         Icons.my_location_rounded,
                         color: AppColors.primary,

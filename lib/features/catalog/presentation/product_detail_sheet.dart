@@ -277,59 +277,92 @@ class _ProductDetailSheetState extends State<ProductDetailSheet> {
           ),
 
           // Bottom Action Bar
-          Container(
-            padding: EdgeInsets.fromLTRB(20, 12, 20, bottomPadding + 14),
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              border: Border(top: BorderSide(color: AppColors.linePink)),
-            ),
-            child: SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: ElevatedButton(
-                onPressed: () {
-                  AuthBottomSheet.requireAuth(
-                    context,
-                    onAuthenticated: () {
-                      context.read<CartCubit>().addProduct(
-                            product,
-                            variant: product.variants.isEmpty
-                                ? null
-                                : _selectedVariant,
-                            quantity: _quantity,
-                          );
-                      if (context.mounted) {
-                        Navigator.of(context).pop();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Added ${product.name} (${_selectedVariant.label}) to cart',
-                            ),
-                            backgroundColor: AppColors.deepInk,
-                            duration: const Duration(seconds: 2),
+          Builder(
+            builder: (context) {
+              final outOfStock = product.isOutOfStock;
+              final storeName =
+                  context.read<CatalogCubit>().state.selectedStore?.name;
+              return Container(
+                padding: EdgeInsets.fromLTRB(20, 12, 20, bottomPadding + 14),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  border: Border(top: BorderSide(color: AppColors.linePink)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (outOfStock) ...[
+                      Text(
+                        storeName != null
+                            ? 'Currently out of stock at $storeName'
+                            : 'Currently out of stock at the selected store',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFFB91C1C),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: ElevatedButton(
+                        onPressed: outOfStock
+                            ? null
+                            : () {
+                                AuthBottomSheet.requireAuth(
+                                  context,
+                                  onAuthenticated: () {
+                                    context.read<CartCubit>().addProduct(
+                                          product,
+                                          variant: product.variants.isEmpty
+                                              ? null
+                                              : _selectedVariant,
+                                          quantity: _quantity,
+                                        );
+                                    if (context.mounted) {
+                                      Navigator.of(context).pop();
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Added ${product.name} (${_selectedVariant.label}) to cart',
+                                          ),
+                                          backgroundColor: AppColors.deepInk,
+                                          duration: const Duration(seconds: 2),
+                                        ),
+                                      );
+                                    }
+                                  },
+                                );
+                              },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          disabledBackgroundColor: const Color(0xFFE5E7EB),
+                          foregroundColor: Colors.white,
+                          disabledForegroundColor: const Color(0xFF6B7280),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
                           ),
-                        );
-                      }
-                    },
-                  );
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  elevation: 0,
+                          elevation: 0,
+                        ),
+                        child: Text(
+                          outOfStock
+                              ? 'Out of Stock'
+                              : 'Add to cart · ₹$totalPrice',
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                child: Text(
-                  'Add to cart · ₹$totalPrice',
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            ),
+              );
+            },
           ),
         ],
       ),

@@ -8,7 +8,9 @@ import 'package:geocoding/geocoding.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/data/models/order.dart';
+import 'package:sheetal_icecream/features/orders/presentation/invoice_screen.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
 
 /// Blinkit-style live tracking: moving partner marker, route line, distance + ETA.
@@ -41,6 +43,12 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   bool _userMovedMap = false;
   String _partnerPhase = 'searching';
   int _secondsRemaining = CustomerOrder.partnerCancelAfterSeconds;
+  DateTime? _countdownDeadline;
+  bool _countdownStarted = false;
+
+  bool get _isWaitingForStoreAcceptance =>
+      _order.isWaitingForPartner &&
+      _order.storeStatus.toLowerCase() != 'accepted';
 
   final List<LatLng> _trail = [];
 
@@ -150,15 +158,35 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
 
   void _startCountdown() {
     _countdownTimer?.cancel();
-    _secondsRemaining = _order.partnerSecondsRemaining;
+    if (!_isWaitingForStoreAcceptance) return;
+
+    if (!_countdownStarted) {
+      final initialSeconds = _order.partnerDeadlineAt != null
+          ? _order.partnerDeadlineAt!
+              .difference(DateTime.now())
+              .inSeconds
+              .clamp(0, CustomerOrder.partnerCancelAfterSeconds)
+          : CustomerOrder.partnerCancelAfterSeconds;
+      _countdownDeadline = DateTime.now().add(Duration(seconds: initialSeconds));
+      _secondsRemaining = initialSeconds;
+      _countdownStarted = true;
+    }
+
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
-      if (!_order.isWaitingForPartner) {
+      if (!_isWaitingForStoreAcceptance) {
         _countdownTimer?.cancel();
         return;
       }
+      final remaining = _countdownDeadline!
+          .difference(DateTime.now())
+          .inSeconds
+          .clamp(0, CustomerOrder.partnerCancelAfterSeconds);
+      // Strictly monotonic: never jump back up once countdown has started.
+      final nextSeconds =
+          remaining < _secondsRemaining ? remaining : _secondsRemaining;
       setState(() {
-        _secondsRemaining = _order.partnerSecondsRemaining;
+        _secondsRemaining = nextSeconds;
         _partnerPhase = _order.partnerSearchPhase;
       });
       if (_secondsRemaining <= 0) {
@@ -218,8 +246,16 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
 
     setState(() {
       _partnerPhase = result.phase;
-      if (result.secondsRemaining != null) {
-        _secondsRemaining = result.secondsRemaining!;
+      // Never allow server poll to jump the countdown back up (e.g. back to 5:00).
+      if (result.secondsRemaining != null &&
+          result.secondsRemaining! < _secondsRemaining) {
+        _secondsRemaining = result.secondsRemaining!.clamp(
+          0,
+          CustomerOrder.partnerCancelAfterSeconds,
+        );
+        _countdownDeadline = DateTime.now().add(
+          Duration(seconds: _secondsRemaining),
+        );
       }
     });
 
@@ -515,6 +551,20 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
         foregroundColor: AppColors.deepInk,
         elevation: 0,
         actions: [
+          IconButton(
+            tooltip: 'View Invoice',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => OrderInvoiceScreen(
+                    orderId: _order.id,
+                    fallbackOrder: _order,
+                  ),
+                ),
+              );
+            },
+            icon: const Icon(Icons.receipt_long_outlined),
+          ),
           if (showMap && !waitingPartner)
             IconButton(
               tooltip: 'Fit route',
@@ -538,7 +588,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
                 phase: _partnerPhase == 'cancelled'
                     ? 'expanding'
                     : (_partnerPhase == 'assigned' ? 'searching' : _partnerPhase),
-                secondsRemaining: _secondsRemaining,
+                secondsRemaining:
+                    _isWaitingForStoreAcceptance ? _secondsRemaining : null,
               ),
             )
           else if (status == 'cancelled')
@@ -675,11 +726,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
                       child: Center(
                         child: Chip(
                           label: Text('Finding your delivery partner…'),
-                          avatar: SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
+                          avatar: IceCreamLoader.small(size: 18),
                         ),
                       ),
                     ),
@@ -743,7 +790,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
               distanceLabel: _driverPoint != null ? _distanceLabel : null,
               etaMinutes: eta,
               partnerPhase: waitingPartner ? _partnerPhase : null,
-              secondsRemaining: waitingPartner ? _secondsRemaining : null,
+              secondsRemaining:
+                  _isWaitingForStoreAcceptance ? _secondsRemaining : null,
               cancelling: _cancelling,
               onCancel: _order.canCancelBeforePickup ? _cancelOrder : null,
               onTryAgain: status == 'cancelled'
@@ -764,15 +812,15 @@ class _PartnerSearchHero extends StatelessWidget {
   });
 
   final String phase;
-  final int secondsRemaining;
+  final int? secondsRemaining;
 
   @override
   Widget build(BuildContext context) {
     final expanding = phase == 'expanding';
-    final mins = secondsRemaining ~/ 60;
-    final secs = secondsRemaining % 60;
-    final clock =
-        '${mins.toString().padLeft(1, '0')}:${secs.toString().padLeft(2, '0')}';
+    final rem = secondsRemaining;
+    final clock = rem != null
+        ? '${(rem ~/ 60).toString().padLeft(1, '0')}:${(rem % 60).toString().padLeft(2, '0')}'
+        : null;
 
     return Container(
       width: double.infinity,
@@ -794,10 +842,9 @@ class _PartnerSearchHero extends StatelessWidget {
                     strokeWidth: 5,
                     color: AppColors.primary,
                     backgroundColor: AppColors.linePink,
-                    value: secondsRemaining <= 0
+                    value: (rem == null || rem <= 0)
                         ? null
-                        : secondsRemaining /
-                            CustomerOrder.partnerCancelAfterSeconds,
+                        : rem / CustomerOrder.partnerCancelAfterSeconds,
                   ),
                 ),
                 Icon(
@@ -812,9 +859,11 @@ class _PartnerSearchHero extends StatelessWidget {
           ),
           const SizedBox(height: 22),
           Text(
-            expanding
-                ? 'Expanding search area…'
-                : 'Finding a delivery partner…',
+            rem == null
+                ? 'Store accepted your order!'
+                : (expanding
+                    ? 'Expanding search area…'
+                    : 'Finding a delivery partner…'),
             textAlign: TextAlign.center,
             style: const TextStyle(
               fontSize: 20,
@@ -824,9 +873,11 @@ class _PartnerSearchHero extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            expanding
-                ? 'Still looking nearby. We will cancel automatically if nobody accepts.'
-                : 'Partners nearby are being notified. Please wait a moment.',
+            rem == null
+                ? 'Your ice cream is being prepared while we assign a delivery partner.'
+                : (expanding
+                    ? 'Still looking nearby. We will cancel automatically if nobody accepts.'
+                    : 'Partners nearby are being notified. Please wait a moment.'),
             textAlign: TextAlign.center,
             style: const TextStyle(
               fontSize: 13.5,
@@ -835,23 +886,25 @@ class _PartnerSearchHero extends StatelessWidget {
               color: AppColors.softMuted,
             ),
           ),
-          const SizedBox(height: 18),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppColors.borderPink),
-            ),
-            child: Text(
-              'Auto-cancel in $clock',
-              style: const TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: 14,
-                color: AppColors.royalPurple,
+          if (clock != null) ...[
+            const SizedBox(height: 18),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.borderPink),
+              ),
+              child: Text(
+                'Auto-cancel in $clock',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 14,
+                  color: AppColors.royalPurple,
+                ),
               ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -1207,11 +1260,7 @@ class _StatusPanel extends StatelessWidget {
                   minimumSize: const Size.fromHeight(46),
                 ),
                 child: cancelling
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
+                    ? const IceCreamLoader.small(size: 22)
                     : const Text('Cancel order'),
               ),
             ),

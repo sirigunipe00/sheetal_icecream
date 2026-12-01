@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/data/admin/admin_repository.dart';
 
 class AddProductSheet extends StatefulWidget {
@@ -353,14 +354,7 @@ class _AddProductSheetState extends State<AddProductSheet> {
                         elevation: 0,
                       ),
                       child: _saving
-                          ? const SizedBox(
-                              width: 22,
-                              height: 22,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2.4,
-                                color: Colors.white,
-                              ),
-                            )
+                          ? const IceCreamLoader.small(size: 24)
                           : const Text(
                               'Save product',
                               style: TextStyle(fontWeight: FontWeight.w800),

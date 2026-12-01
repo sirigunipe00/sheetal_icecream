@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/core/widgets/product_image.dart';
 import 'package:sheetal_icecream/data/admin/admin_repository.dart';
 import 'package:sheetal_icecream/data/models/product.dart';
@@ -171,7 +172,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
             ),
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
+                  ? const Center(child: IceCreamLoader(label: 'Loading inventory…'))
                   : _error != null
                       ? Center(
                           child: Padding(
@@ -377,14 +378,7 @@ class _EditInventorySheetState extends State<_EditInventorySheet> {
                     ),
                   ),
                   child: _saving
-                      ? const SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.4,
-                            color: Colors.white,
-                          ),
-                        )
+                      ? const IceCreamLoader.small(size: 24)
                       : const Text(
                           'Save',
                           style: TextStyle(fontWeight: FontWeight.w800),

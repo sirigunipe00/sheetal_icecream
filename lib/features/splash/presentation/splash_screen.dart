@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/features/shell/presentation/session_root.dart';
 import 'package:video_player/video_player.dart';
 
@@ -230,13 +231,8 @@ class _SplashScreenState extends State<SplashScreen>
                                                 MediaQuery.paddingOf(context)
                                                     .bottom,
                                           ),
-                                          child: const SizedBox(
-                                            width: 26,
-                                            height: 26,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2.6,
-                                              color: _pink,
-                                            ),
+                                          child: const IceCreamLoader.small(
+                                            size: 36,
                                           ),
                                         ),
                                       ),
