@@ -238,7 +238,17 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final orderNumber = 'SHT${100000 + Random().nextInt(900000)}';
 
     try {
-      final coords = await DeviceLocation.quickCoordinates();
+      // Always pin the order to the selected delivery address location —
+      // never the customer's current device GPS (which can be somewhere else).
+      final coords =
+          await DeviceLocation.geocodeAddress(formattedAddress) ??
+              await DeviceLocation.geocodeAddress(
+                [
+                  _selectedAddress!.locality,
+                  _selectedAddress!.city,
+                  _selectedAddress!.postalCode,
+                ].where((p) => p.trim().isNotEmpty).join(', '),
+              );
       final customerOrder = await SupabaseService.instance.createOrder(
         orderNumber: orderNumber,
         customerName: name,

@@ -1,11 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:sheetal_icecream/core/auth/auth_redirect.dart';
 import 'package:sheetal_icecream/core/network/supabase_retry.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
 import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
 
-enum AuthMode { signIn, signUp }
+enum AuthMode { signIn, signUp, forgotPassword, resetPassword }
 
 /// Full-screen Login & Register page with animated Sheetal ice cream backdrop.
 class AuthScreen extends StatefulWidget {
@@ -69,16 +72,22 @@ class _AuthScreenState extends State<AuthScreen>
     with SingleTickerProviderStateMixin {
   late AuthMode _mode;
   bool _obscurePassword = true;
+  bool _obscureConfirm = true;
   bool _loading = false;
   String? _errorMessage;
   String? _infoMessage;
+  StreamSubscription<AuthState>? _authSub;
 
   final _emailCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
+  final _confirmCtrl = TextEditingController();
   final _nameCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
   late final AnimationController _bgAnim;
 
   bool get _isSignUp => _mode == AuthMode.signUp;
+  bool get _isForgot => _mode == AuthMode.forgotPassword;
+  bool get _isReset => _mode == AuthMode.resetPassword;
 
   @override
   void initState() {
@@ -88,14 +97,33 @@ class _AuthScreenState extends State<AuthScreen>
       vsync: this,
       duration: const Duration(seconds: 26),
     )..repeat();
+    if (SupabaseGate.ready) {
+      _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((data) {
+        if (!mounted) return;
+        if (data.event == AuthChangeEvent.passwordRecovery &&
+            PasswordRecoveryGate.shouldOpenReset) {
+          setState(() {
+            _mode = AuthMode.resetPassword;
+            _errorMessage = null;
+            _infoMessage =
+                'Choose a new password for your Sheetal account.';
+            _passwordCtrl.clear();
+            _confirmCtrl.clear();
+          });
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
+    _authSub?.cancel();
     _bgAnim.dispose();
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
+    _confirmCtrl.dispose();
     _nameCtrl.dispose();
+    _phoneCtrl.dispose();
     super.dispose();
   }
 
@@ -108,11 +136,51 @@ class _AuthScreenState extends State<AuthScreen>
     });
   }
 
-  bool _validEmail(String email) => email.contains('@') && email.contains('.');
+  bool _validEmail(String email) {
+    final value = email.trim();
+    return RegExp(
+      r'^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$',
+    ).hasMatch(value);
+  }
+
+  /// Indian mobile: 10 digits, optional +91 / 0 prefix.
+  bool _validPhone(String raw) {
+    final digits = raw.replaceAll(RegExp(r'\D'), '');
+    if (digits.length == 10) {
+      return RegExp(r'^[6-9]\d{9}$').hasMatch(digits);
+    }
+    if (digits.length == 12 && digits.startsWith('91')) {
+      return RegExp(r'^91[6-9]\d{9}$').hasMatch(digits);
+    }
+    return false;
+  }
+
+  String _normalizedPhone(String raw) {
+    final digits = raw.replaceAll(RegExp(r'\D'), '');
+    if (digits.length == 12 && digits.startsWith('91')) {
+      return digits.substring(2);
+    }
+    if (digits.length == 11 && digits.startsWith('0')) {
+      return digits.substring(1);
+    }
+    return digits;
+  }
 
   Future<void> _submit() async {
+    if (_isForgot) {
+      await _sendResetEmail();
+      return;
+    }
+    if (_isReset) {
+      await _saveNewPassword();
+      return;
+    }
+
     final email = _emailCtrl.text.trim();
     final password = _passwordCtrl.text;
+    final confirm = _confirmCtrl.text;
+    final name = _nameCtrl.text.trim();
+    final phone = _normalizedPhone(_phoneCtrl.text);
 
     if (!_validEmail(email)) {
       setState(() => _errorMessage = 'Please enter a valid email address');
@@ -121,6 +189,24 @@ class _AuthScreenState extends State<AuthScreen>
     if (password.length < 6) {
       setState(() => _errorMessage = 'Password must be at least 6 characters');
       return;
+    }
+
+    if (_isSignUp) {
+      if (name.isEmpty) {
+        setState(() => _errorMessage = 'Please enter your name');
+        return;
+      }
+      if (!_validPhone(_phoneCtrl.text)) {
+        setState(
+          () => _errorMessage =
+              'Enter a valid 10-digit mobile number',
+        );
+        return;
+      }
+      if (confirm != password) {
+        setState(() => _errorMessage = 'Passwords do not match');
+        return;
+      }
     }
 
     setState(() {
@@ -139,7 +225,6 @@ class _AuthScreenState extends State<AuthScreen>
       }
 
       final supabase = Supabase.instance.client;
-      var needsEmailVerification = false;
 
       // Android often drops TLS on the first auth call — retry quietly.
       await withSupabaseRetry(
@@ -148,14 +233,29 @@ class _AuthScreenState extends State<AuthScreen>
             final res = await supabase.auth.signUp(
               email: email,
               password: password,
-              data: _nameCtrl.text.trim().isNotEmpty
-                  ? {'display_name': _nameCtrl.text.trim()}
-                  : null,
+              data: {
+                'display_name': name,
+                'full_name': name,
+                'phone': phone,
+              },
             );
             if (res.user == null) {
               throw const AuthException('Sign up failed. Please try again.');
             }
-            needsEmailVerification = res.session == null;
+            // Identities empty often means email already registered.
+            final identities = res.user!.identities;
+            if (identities != null && identities.isEmpty) {
+              throw const AuthException(
+                'This email is already registered. Sign in or use Forgot password.',
+              );
+            }
+            // No email-verify step: ensure a session, then go home.
+            if (res.session == null) {
+              await supabase.auth.signInWithPassword(
+                email: email,
+                password: password,
+              );
+            }
             return;
           }
           await supabase.auth.signInWithPassword(
@@ -169,20 +269,12 @@ class _AuthScreenState extends State<AuthScreen>
 
       if (!mounted) return;
 
-      if (signingUp && needsEmailVerification) {
-        setState(() {
-          _mode = AuthMode.signIn;
-          _infoMessage =
-              'We sent a verification email to $email. Open it, then sign in.';
-          _passwordCtrl.clear();
-        });
-        return;
-      }
-
       if (SupabaseService.instance.isSignedIn) {
+        // Stop any pending recovery UI from reopening after login.
+        PasswordRecoveryGate.markHandled();
         final messenger = ScaffoldMessenger.of(context);
-        Navigator.of(context).pop(true);
         widget.onSuccess?.call();
+        Navigator.of(context).popUntil((route) => route.isFirst);
         messenger.showSnackBar(
           SnackBar(
             content: Text(
@@ -208,6 +300,127 @@ class _AuthScreenState extends State<AuthScreen>
     }
   }
 
+  Future<void> _sendResetEmail() async {
+    final email = _emailCtrl.text.trim();
+    if (!_validEmail(email)) {
+      setState(() => _errorMessage = 'Please enter a valid email address');
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+      _infoMessage = null;
+    });
+
+    try {
+      if (!SupabaseGate.ready) {
+        throw const AuthException(
+          'Connection not ready. Please wait a moment and try again.',
+        );
+      }
+
+      // Allow the next email deep-link to open Set new password again.
+      PasswordRecoveryGate.clear();
+
+      await withSupabaseRetry(
+        () => Supabase.instance.client.auth.resetPasswordForEmail(
+          email,
+          redirectTo: AuthRedirect.url,
+        ),
+        label: 'ResetPassword',
+        maxAttempts: 4,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _infoMessage =
+            'If an account exists for $email, we sent a reset link. '
+            'Open that email on this phone to set a new password.';
+      });
+    } on AuthException catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = _friendlyAuthError(e.message));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = _friendlyAuthError(e.toString()));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _saveNewPassword() async {
+    final password = _passwordCtrl.text;
+    final confirm = _confirmCtrl.text;
+    if (password.length < 6) {
+      setState(() => _errorMessage = 'Password must be at least 6 characters');
+      return;
+    }
+    if (password != confirm) {
+      setState(() => _errorMessage = 'Passwords do not match');
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+      _infoMessage = null;
+    });
+
+    try {
+      if (!SupabaseGate.ready) {
+        throw const AuthException(
+          'Connection not ready. Please wait a moment and try again.',
+        );
+      }
+
+      await withSupabaseRetry(
+        () => Supabase.instance.client.auth.updateUser(
+          UserAttributes(password: password),
+        ),
+        label: 'UpdatePassword',
+        maxAttempts: 4,
+      );
+
+      // Password saved — end recovery session and require a normal login.
+      PasswordRecoveryGate.markHandled();
+      try {
+        await Supabase.instance.client.auth.signOut();
+      } catch (_) {}
+
+      if (!mounted) return;
+      _passwordCtrl.clear();
+      _confirmCtrl.clear();
+      setState(() {
+        _mode = AuthMode.signIn;
+        _loading = false;
+        _errorMessage = null;
+        _infoMessage =
+            'Password updated. Sign in with your email and new password.';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Password updated. Please sign in.'),
+          backgroundColor: AppColors.accent,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    } on AuthException catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = _friendlyAuthError(e.message));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = _friendlyAuthError(e.toString()));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
   String _friendlyAuthError(String raw) {
     if (isTransientNetworkError(raw)) {
       return 'Network hiccup while connecting. Please tap Sign In again.';
@@ -220,21 +433,48 @@ class _AuthScreenState extends State<AuthScreen>
       return 'Incorrect email or password.';
     }
     if (cleaned.toLowerCase().contains('email not confirmed')) {
-      return 'Please verify your email, then sign in.';
+      return 'Email confirmation is still enabled in Supabase. '
+          'Turn OFF Confirm email under Authentication → Providers → Email.';
     }
     return cleaned.length > 160 ? 'Sign in failed. Please try again.' : cleaned;
   }
 
-  String get _buttonLabel => _isSignUp ? 'Create Account' : 'Sign In';
+  String get _buttonLabel {
+    switch (_mode) {
+      case AuthMode.signUp:
+        return 'Create Account';
+      case AuthMode.forgotPassword:
+        return 'Send reset link';
+      case AuthMode.resetPassword:
+        return 'Save new password';
+      case AuthMode.signIn:
+        return 'Sign In';
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final defaultTitle = _isSignUp ? 'Create Account' : 'Welcome to Sheetal';
-    final defaultSubtitle = _isSignUp
-        ? 'Register to order fresh ice creams in minutes'
-        : 'Sign in to add items, checkout & track live delivery';
-    final title = widget.title ?? defaultTitle;
-    final subtitle = widget.subtitle ?? defaultSubtitle;
+    final defaultTitle = switch (_mode) {
+      AuthMode.signUp => 'Create Account',
+      AuthMode.forgotPassword => 'Forgot password',
+      AuthMode.resetPassword => 'Set new password',
+      AuthMode.signIn => 'Welcome to Sheetal',
+    };
+    final defaultSubtitle = switch (_mode) {
+      AuthMode.signUp => 'Register to order fresh ice creams in minutes',
+      AuthMode.forgotPassword =>
+        'We will email a reset link. Open it on this phone.',
+      AuthMode.resetPassword =>
+        'Enter a new password for your Sheetal account',
+      AuthMode.signIn =>
+        'Sign in to add items, checkout & track live delivery',
+    };
+    final title = (_isForgot || _isReset)
+        ? defaultTitle
+        : (widget.title ?? defaultTitle);
+    final subtitle = (_isForgot || _isReset)
+        ? defaultSubtitle
+        : (widget.subtitle ?? defaultSubtitle);
 
     return Scaffold(
       backgroundColor: const Color(0xFFFFF0F7),
@@ -341,34 +581,39 @@ class _AuthScreenState extends State<AuthScreen>
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                // Sign In / Register Switcher
-                                Container(
-                                  padding: const EdgeInsets.all(4),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFFFF4F9),
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(color: AppColors.linePink),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: _ModeTab(
-                                          label: 'Sign In',
-                                          active: !_isSignUp,
-                                          onTap: () => _setMode(AuthMode.signIn),
+                                if (!_isForgot && !_isReset) ...[
+                                  // Sign In / Register Switcher
+                                  Container(
+                                    padding: const EdgeInsets.all(4),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFFFF4F9),
+                                      borderRadius: BorderRadius.circular(14),
+                                      border:
+                                          Border.all(color: AppColors.linePink),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: _ModeTab(
+                                            label: 'Sign In',
+                                            active: !_isSignUp,
+                                            onTap: () =>
+                                                _setMode(AuthMode.signIn),
+                                          ),
                                         ),
-                                      ),
-                                      Expanded(
-                                        child: _ModeTab(
-                                          label: 'Register',
-                                          active: _isSignUp,
-                                          onTap: () => _setMode(AuthMode.signUp),
+                                        Expanded(
+                                          child: _ModeTab(
+                                            label: 'Register',
+                                            active: _isSignUp,
+                                            onTap: () =>
+                                                _setMode(AuthMode.signUp),
+                                          ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(height: 18),
+                                  const SizedBox(height: 18),
+                                ],
 
                                 Text(
                                   title,
@@ -400,35 +645,92 @@ class _AuthScreenState extends State<AuthScreen>
                                     controller: _nameCtrl,
                                     label: 'Your Name',
                                     icon: Icons.person_outline_rounded,
-                                    textCapitalization: TextCapitalization.words,
+                                    textCapitalization:
+                                        TextCapitalization.words,
+                                  ),
+                                  const SizedBox(height: 14),
+                                  _textField(
+                                    controller: _phoneCtrl,
+                                    label: 'Mobile number',
+                                    icon: Icons.phone_outlined,
+                                    keyboardType: TextInputType.phone,
                                   ),
                                   const SizedBox(height: 14),
                                 ],
-                                _textField(
-                                  controller: _emailCtrl,
-                                  label: 'Email Address',
-                                  icon: Icons.email_outlined,
-                                  keyboardType: TextInputType.emailAddress,
-                                ),
-                                const SizedBox(height: 14),
-                                _textField(
-                                  controller: _passwordCtrl,
-                                  label: 'Password',
-                                  icon: Icons.lock_outline_rounded,
-                                  obscureText: _obscurePassword,
-                                  suffix: IconButton(
-                                    icon: Icon(
-                                      _obscurePassword
-                                          ? Icons.visibility_outlined
-                                          : Icons.visibility_off_outlined,
-                                      color: AppColors.softMuted,
-                                    ),
-                                    onPressed: () => setState(
-                                      () => _obscurePassword = !_obscurePassword,
+                                if (!_isReset) ...[
+                                  _textField(
+                                    controller: _emailCtrl,
+                                    label: 'Email Address',
+                                    icon: Icons.email_outlined,
+                                    keyboardType: TextInputType.emailAddress,
+                                  ),
+                                  const SizedBox(height: 14),
+                                ],
+                                if (!_isForgot) ...[
+                                  _textField(
+                                    controller: _passwordCtrl,
+                                    label: _isReset
+                                        ? 'New password'
+                                        : 'Password',
+                                    icon: Icons.lock_outline_rounded,
+                                    obscureText: _obscurePassword,
+                                    suffix: IconButton(
+                                      icon: Icon(
+                                        _obscurePassword
+                                            ? Icons.visibility_outlined
+                                            : Icons.visibility_off_outlined,
+                                        color: AppColors.softMuted,
+                                      ),
+                                      onPressed: () => setState(
+                                        () => _obscurePassword =
+                                            !_obscurePassword,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                const SizedBox(height: 20),
+                                  if (_isSignUp || _isReset) ...[
+                                    const SizedBox(height: 14),
+                                    _textField(
+                                      controller: _confirmCtrl,
+                                      label: _isReset
+                                          ? 'Confirm new password'
+                                          : 'Confirm password',
+                                      icon: Icons.lock_outline_rounded,
+                                      obscureText: _obscureConfirm,
+                                      suffix: IconButton(
+                                        icon: Icon(
+                                          _obscureConfirm
+                                              ? Icons.visibility_outlined
+                                              : Icons.visibility_off_outlined,
+                                          color: AppColors.softMuted,
+                                        ),
+                                        onPressed: () => setState(
+                                          () => _obscureConfirm =
+                                              !_obscureConfirm,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                                if (!_isSignUp && !_isForgot && !_isReset)
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton(
+                                      onPressed: _loading
+                                          ? null
+                                          : () => _setMode(
+                                                AuthMode.forgotPassword,
+                                              ),
+                                      child: const Text(
+                                        'Forgot password?',
+                                        style: TextStyle(
+                                          color: AppColors.primary,
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                const SizedBox(height: 12),
 
                                 SizedBox(
                                   width: double.infinity,
@@ -455,39 +757,54 @@ class _AuthScreenState extends State<AuthScreen>
                                   ),
                                 ),
                                 const SizedBox(height: 8),
-                                TextButton(
-                                  onPressed: _loading
-                                      ? null
-                                      : () => _setMode(
-                                            _isSignUp
-                                                ? AuthMode.signIn
-                                                : AuthMode.signUp,
-                                          ),
-                                  child: RichText(
-                                    text: TextSpan(
-                                      style: const TextStyle(
+                                if (_isForgot || _isReset)
+                                  TextButton(
+                                    onPressed: _loading
+                                        ? null
+                                        : () => _setMode(AuthMode.signIn),
+                                    child: const Text(
+                                      'Back to Sign In',
+                                      style: TextStyle(
+                                        color: AppColors.primary,
+                                        fontWeight: FontWeight.w800,
                                         fontSize: 13,
-                                        color: AppColors.softMuted,
                                       ),
-                                      children: [
-                                        TextSpan(
-                                          text: _isSignUp
-                                              ? 'Already have an account? '
-                                              : "Don't have an account? ",
+                                    ),
+                                  )
+                                else
+                                  TextButton(
+                                    onPressed: _loading
+                                        ? null
+                                        : () => _setMode(
+                                              _isSignUp
+                                                  ? AuthMode.signIn
+                                                  : AuthMode.signUp,
+                                            ),
+                                    child: RichText(
+                                      text: TextSpan(
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          color: AppColors.softMuted,
                                         ),
-                                        TextSpan(
-                                          text: _isSignUp
-                                              ? 'Sign In'
-                                              : 'Register',
-                                          style: const TextStyle(
-                                            color: AppColors.primary,
-                                            fontWeight: FontWeight.w800,
+                                        children: [
+                                          TextSpan(
+                                            text: _isSignUp
+                                                ? 'Already have an account? '
+                                                : "Don't have an account? ",
                                           ),
-                                        ),
-                                      ],
+                                          TextSpan(
+                                            text: _isSignUp
+                                                ? 'Sign In'
+                                                : 'Register',
+                                            style: const TextStyle(
+                                              color: AppColors.primary,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
-                                ),
                               ],
                             ),
                           ),

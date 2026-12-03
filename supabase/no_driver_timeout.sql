@@ -34,7 +34,7 @@ $$;
 
 drop trigger if exists orders_set_partner_deadline on public.orders;
 create trigger orders_set_partner_deadline
-  before insert on public.orders
+  before insert or update of status on public.orders
   for each row execute function public.set_partner_deadline();
 
 -- Backfill open placed orders that never got a deadline.

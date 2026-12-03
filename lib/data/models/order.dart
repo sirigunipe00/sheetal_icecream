@@ -90,6 +90,7 @@ class CustomerOrder {
     this.partnerDeadlineAt,
     this.partnerSearchRounds = 0,
     this.razorpayPaymentId,
+    this.razorpayRefundId,
     this.warehouseId,
     this.warehouseName,
     this.storeStatus = 'pending',
@@ -136,6 +137,7 @@ class CustomerOrder {
   final DateTime? partnerDeadlineAt;
   final int partnerSearchRounds;
   final String? razorpayPaymentId;
+  final String? razorpayRefundId;
   final String? warehouseId;
   final String? warehouseName;
   final String storeStatus;
@@ -153,16 +155,59 @@ class CustomerOrder {
   bool get isWaitingForPartner =>
       status.toLowerCase() == 'placed' && !hasDriver;
 
-  /// Customer may cancel until the partner marks the order picked up.
+  /// Customer may cancel until pickup. Already-cancelled orders never show cancel.
   bool get canCancelBeforePickup {
     final s = status.toLowerCase();
+    if (s == 'cancelled' || s == 'delivered' || s == 'out_for_delivery') {
+      return false;
+    }
     return s == 'awaiting_payment' || s == 'placed' || s == 'preparing';
+  }
+
+  bool get isRefundPending =>
+      paymentStatus.toLowerCase() == 'refund_pending';
+
+  bool get isRefunded => paymentStatus.toLowerCase() == 'refunded';
+
+  bool get isRefundFailed =>
+      paymentStatus.toLowerCase() == 'refund_failed';
+
+  /// Paid cancel that still needs / has a refund in flight or done.
+  bool get needsOrHasRefund {
+    final ps = paymentStatus.toLowerCase();
+    return ps == 'paid' ||
+        ps == 'refund_pending' ||
+        ps == 'refunded' ||
+        ps == 'refund_failed';
+  }
+
+  String get refundStatusLabel {
+    switch (paymentStatus.toLowerCase()) {
+      case 'refunded':
+        return 'Refunded to your original payment method';
+      case 'refund_pending':
+        return 'Refund started — money returns to your original payment method';
+      case 'refund_failed':
+        return 'Refund pending retry — we will process it shortly';
+      case 'paid':
+        return status.toLowerCase() == 'cancelled'
+            ? 'Refund will start shortly'
+            : 'Paid';
+      default:
+        return '';
+    }
   }
 
   bool get cancelledNoDriver =>
       status.toLowerCase() == 'cancelled' &&
       (cancelReason == 'no_driver_available' ||
           (cancelReason ?? '').contains('no_driver'));
+
+  bool get cancelledStoreNoResponse =>
+      status.toLowerCase() == 'cancelled' &&
+      (cancelReason == 'store_no_response' ||
+          (cancelReason ?? '').contains('store_no_response') ||
+          (cancelReason ?? '').contains('No response within 60'));
 
   DateTime get partnerDeadline =>
       partnerDeadlineAt ??
@@ -202,6 +247,7 @@ class CustomerOrder {
     DateTime? partnerDeadlineAt,
     int? partnerSearchRounds,
     String? razorpayPaymentId,
+    String? razorpayRefundId,
     String? warehouseId,
     String? warehouseName,
     String? storeStatus,
@@ -234,6 +280,7 @@ class CustomerOrder {
       partnerDeadlineAt: partnerDeadlineAt ?? this.partnerDeadlineAt,
       partnerSearchRounds: partnerSearchRounds ?? this.partnerSearchRounds,
       razorpayPaymentId: razorpayPaymentId ?? this.razorpayPaymentId,
+      razorpayRefundId: razorpayRefundId ?? this.razorpayRefundId,
       warehouseId: warehouseId ?? this.warehouseId,
       warehouseName: warehouseName ?? this.warehouseName,
       storeStatus: storeStatus ?? this.storeStatus,
@@ -298,6 +345,7 @@ class CustomerOrder {
           ? (map['partner_search_rounds'] as num).toInt()
           : int.tryParse('${map['partner_search_rounds'] ?? ''}') ?? 0,
       razorpayPaymentId: map['razorpay_payment_id']?.toString(),
+      razorpayRefundId: map['razorpay_refund_id']?.toString(),
       warehouseId: map['warehouse_id']?.toString(),
       warehouseName: map['warehouse_name']?.toString(),
       storeStatus: map['store_status']?.toString() ?? 'pending',

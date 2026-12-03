@@ -44,6 +44,9 @@ Future<void> main() async {
     await Supabase.initialize(
       url: dotenv.env['SUPABASE_URL'] ?? 'https://kmiuxdaaznmzdbhmrmmh.supabase.co',
       anonKey: dotenv.env['SUPABASE_ANON_KEY'] ?? 'sb_publishable_xccq2CosAF1NzVnqBR_KIA_7japKduL',
+      authOptions: const FlutterAuthClientOptions(
+        authFlowType: AuthFlowType.pkce,
+      ),
     );
   } catch (e) {
     debugPrint('Warning: Supabase initialization failed ($e). App will run with offline recovery.');

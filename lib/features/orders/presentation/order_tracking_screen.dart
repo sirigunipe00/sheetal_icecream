@@ -11,6 +11,7 @@ import 'package:sheetal_icecream/core/theme/app_colors.dart';
 import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/data/models/order.dart';
 import 'package:sheetal_icecream/features/orders/presentation/invoice_screen.dart';
+import 'package:sheetal_icecream/services/route_service.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
 
 /// Blinkit-style live tracking: moving partner marker, route line, distance + ETA.
@@ -51,6 +52,10 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
       _order.storeStatus.toLowerCase() != 'accepted';
 
   final List<LatLng> _trail = [];
+  List<LatLng> _routePoints = const [];
+  RouteResult? _roadRoute;
+  DateTime? _lastRouteAt;
+  LatLng? _lastRouteFrom;
 
   RealtimeChannel? _orderChannel;
   RealtimeChannel? _driverChannel;
@@ -58,7 +63,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   Timer? _countdownTimer;
   late final AnimationController _moveAnim;
 
-  /// City scooter average used for ETA (≈ 22 km/h).
+  /// City scooter average used only as fallback when road routing fails.
   static const _avgSpeedKmh = 22.0;
 
   /// Somajiguda / Hyderabad fallback when order has no delivery_lat.
@@ -90,16 +95,20 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
 
   Future<void> _bootstrap() async {
     await _refreshOrder();
+    // Re-anchor countdown AFTER the fresh order row is loaded so reopen
+    // continues from partner_deadline_at / created_at (not a fresh 5:00).
+    _startCountdown();
     await _resolveDestination();
     _watchOrder();
     _startPolling();
-    _startCountdown();
     await _runPartnerSearch();
     await _refreshDriver();
     if (_order.hasDriver) {
       _watchDriver(_order.driverId!);
     }
-    _fitRoute();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _fitRoute();
+    });
   }
 
   Future<void> _cancelOrder() async {
@@ -110,7 +119,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
         title: const Text('Cancel order?'),
         content: const Text(
           'You can cancel only before the partner picks up your order. '
-          'If you already paid online, refund will be handled by support.',
+          'If you paid online, a full refund is sent back to your original '
+          'payment method automatically. Cancelled orders cannot be undone.',
         ),
         actions: [
           TextButton(
@@ -140,8 +150,13 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
       });
       _pollTimer?.cancel();
       _countdownTimer?.cancel();
+      final refundNote = updated.needsOrHasRefund
+          ? (updated.isRefunded
+              ? ' Refund completed to your original payment method.'
+              : ' Refund started to your original payment method.')
+          : '';
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Order cancelled')),
+        SnackBar(content: Text('Order cancelled.$refundNote')),
       );
     } catch (e) {
       if (!mounted) return;
@@ -160,17 +175,16 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
     _countdownTimer?.cancel();
     if (!_isWaitingForStoreAcceptance) return;
 
-    if (!_countdownStarted) {
-      final initialSeconds = _order.partnerDeadlineAt != null
-          ? _order.partnerDeadlineAt!
-              .difference(DateTime.now())
-              .inSeconds
-              .clamp(0, CustomerOrder.partnerCancelAfterSeconds)
-          : CustomerOrder.partnerCancelAfterSeconds;
-      _countdownDeadline = DateTime.now().add(Duration(seconds: initialSeconds));
-      _secondsRemaining = initialSeconds;
-      _countdownStarted = true;
+    // Always anchor to the order's fixed deadline (partner_deadline_at, or
+    // created_at + 5 min). Never invent DateTime.now()+5min — that resets to
+    // 5:00 every time the screen is reopened.
+    _countdownDeadline = _order.partnerDeadline;
+    final remaining = _order.partnerSecondsRemaining
+        .clamp(0, CustomerOrder.partnerCancelAfterSeconds);
+    if (!_countdownStarted || remaining < _secondsRemaining) {
+      _secondsRemaining = remaining;
     }
+    _countdownStarted = true;
 
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
@@ -178,13 +192,18 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
         _countdownTimer?.cancel();
         return;
       }
-      final remaining = _countdownDeadline!
+      final fromDeadline = (_countdownDeadline ?? _order.partnerDeadline)
           .difference(DateTime.now())
           .inSeconds
           .clamp(0, CustomerOrder.partnerCancelAfterSeconds);
       // Strictly monotonic: never jump back up once countdown has started.
       final nextSeconds =
-          remaining < _secondsRemaining ? remaining : _secondsRemaining;
+          fromDeadline < _secondsRemaining ? fromDeadline : _secondsRemaining;
+      if (nextSeconds == _secondsRemaining &&
+          _partnerPhase == _order.partnerSearchPhase) {
+        if (_secondsRemaining <= 0) _runPartnerSearch();
+        return;
+      }
       setState(() {
         _secondsRemaining = nextSeconds;
         _partnerPhase = _order.partnerSearchPhase;
@@ -196,31 +215,51 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   }
 
   Future<void> _resolveDestination() async {
-    if (_order.deliveryLat != null && _order.deliveryLng != null) return;
+    // Always geocode the order placement address so the map pin / route end
+    // at the selected delivery address — not a stale device-GPS coordinate
+    // that may have been saved at checkout by mistake.
     final address = _order.addressText.trim();
-    if (address.isEmpty) return;
-    try {
-      final places = await Geocoding().locationFromAddress(address);
-      if (places.isEmpty || !mounted) return;
-      final p = places.first;
+    if (address.isNotEmpty) {
+      try {
+        final places = await Geocoding().locationFromAddress(address);
+        if (places.isNotEmpty && mounted) {
+          final p = places.first;
+          setState(() {
+            _destinationOverride = LatLng(p.latitude, p.longitude);
+            _order = _order.copyWith(
+              deliveryLat: p.latitude,
+              deliveryLng: p.longitude,
+            );
+          });
+          _fitRoute();
+          unawaited(_refreshRoadRoute(force: true));
+          return;
+        }
+      } catch (e) {
+        debugPrint('[Track] geocode failed: $e');
+      }
+    }
+    if (_order.deliveryLat != null && _order.deliveryLng != null) {
+      if (!mounted) return;
       setState(() {
-        _destinationOverride = LatLng(p.latitude, p.longitude);
-        _order = _order.copyWith(
-          deliveryLat: p.latitude,
-          deliveryLng: p.longitude,
+        _destinationOverride = LatLng(
+          _order.deliveryLat!,
+          _order.deliveryLng!,
         );
       });
       _fitRoute();
-    } catch (e) {
-      debugPrint('[Track] geocode failed: $e');
+      unawaited(_refreshRoadRoute(force: true));
     }
   }
 
   void _startPolling() {
     _pollTimer?.cancel();
-    // Fast poll while out for delivery so the scooter pin keeps moving.
-    final interval = _order.status.toLowerCase() == 'out_for_delivery'
-        ? const Duration(seconds: 2)
+    // Fast poll while partner is assigned / out for delivery so the pin moves.
+    final trackingLive = _order.hasDriver ||
+        _order.status.toLowerCase() == 'out_for_delivery' ||
+        _order.status.toLowerCase() == 'preparing';
+    final interval = trackingLive
+        ? const Duration(milliseconds: 1500)
         : const Duration(seconds: 3);
     _pollTimer = Timer.periodic(interval, (_) async {
       if (!mounted) return;
@@ -228,7 +267,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
       if (_order.isWaitingForPartner) {
         await _runPartnerSearch();
       } else if (_order.hasDriver ||
-          _order.status.toLowerCase() == 'out_for_delivery') {
+          _order.status.toLowerCase() == 'out_for_delivery' ||
+          _order.status.toLowerCase() == 'preparing') {
         await _refreshDriver();
       }
     });
@@ -261,13 +301,25 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
 
     if (result.phase == 'cancelled' || result.status == 'cancelled') {
       await _refreshOrder(silent: true);
-      setState(() {
-        _order = _order.copyWith(
-          status: 'cancelled',
-          cancelReason: result.cancelReason ?? 'no_driver_available',
-        );
-        _partnerPhase = 'cancelled';
-      });
+      // Auto-cancel paths also need refund if payment was captured.
+      try {
+        final refunded =
+            await SupabaseService.instance.requestOrderRefund(_order.id);
+        if (mounted) {
+          setState(() => _order = refunded);
+        }
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _order = _order.copyWith(
+              status: 'cancelled',
+              cancelReason: result.cancelReason ?? 'no_driver_available',
+            );
+          });
+        }
+      }
+      if (!mounted) return;
+      setState(() => _partnerPhase = 'cancelled');
       _pollTimer?.cancel();
       _countdownTimer?.cancel();
       return;
@@ -296,8 +348,17 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
             column: 'id',
             value: _order.id,
           ),
-          callback: (_) async {
+          callback: (payload) async {
             final prevDriver = _order.driverId;
+            final row = payload.newRecord;
+            // Apply mirrored GPS from the realtime order payload immediately.
+            final lat = row['driver_lat'];
+            final lng = row['driver_lng'];
+            if (lat is num && lng is num && mounted) {
+              _applyDriverPoint(
+                LatLng(lat.toDouble(), lng.toDouble()),
+              );
+            }
             await _refreshOrder(silent: true);
             if (!mounted) return;
             // Order row may carry mirrored driver_lat/lng — refresh pin.
@@ -307,12 +368,14 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
                 nextDriver.isNotEmpty &&
                 nextDriver != prevDriver) {
               _watchDriver(nextDriver);
+              _startPolling();
               _fitRoute();
             }
             if (!_order.isActive) {
               _pollTimer?.cancel();
-            } else if (_order.status.toLowerCase() == 'out_for_delivery') {
-              _startPolling(); // switch to 2s interval
+            } else if (_order.hasDriver ||
+                _order.status.toLowerCase() == 'out_for_delivery') {
+              _startPolling();
             }
           },
         )
@@ -357,12 +420,26 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
     final fresh = await SupabaseService.instance.fetchOrderById(_order.id);
     if (fresh == null || !mounted) return;
     final prevDriver = _order.driverId;
+    final wasWaiting = _isWaitingForStoreAcceptance;
     setState(() {
       _order = fresh.copyWith(
         deliveryLat: fresh.deliveryLat ?? _order.deliveryLat,
         deliveryLng: fresh.deliveryLng ?? _order.deliveryLng,
       );
+      // Keep countdown deadline in sync with the server timestamp.
+      _countdownDeadline = _order.partnerDeadline;
+      if (_isWaitingForStoreAcceptance) {
+        final rem = _order.partnerSecondsRemaining
+            .clamp(0, CustomerOrder.partnerCancelAfterSeconds);
+        if (!_countdownStarted || rem < _secondsRemaining) {
+          _secondsRemaining = rem;
+        }
+      }
     });
+    if (_isWaitingForStoreAcceptance &&
+        (wasWaiting != _isWaitingForStoreAcceptance || !_countdownStarted)) {
+      _startCountdown();
+    }
     // Apply mirrored GPS from the order row immediately (no drivers RLS needed).
     if (fresh.hasDriverLocation) {
       _applyDriverPoint(LatLng(fresh.driverLat!, fresh.driverLng!));
@@ -370,6 +447,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
     if (fresh.hasDriver && fresh.driverId != prevDriver) {
       await _refreshDriver();
       _watchDriver(fresh.driverId!);
+      _startPolling();
       _fitRoute();
     }
   }
@@ -418,8 +496,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
 
   void _applyDriverPoint(LatLng point, {String? name, String? phone}) {
     final previous = _driverPoint;
-    // Ignore tiny GPS jitter (< 8 m).
-    if (previous != null && _geo(previous, point) < 8) {
+    // Ignore tiny GPS jitter (< 5 m) so the pin does not flicker.
+    if (previous != null && _geo(previous, point) < 5) {
       if (name != null || phone != null) {
         setState(() {
           _driverName = name ?? _driverName;
@@ -435,26 +513,30 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
       _animTo = point;
       _moveAnim
         ..duration = Duration(
-          milliseconds: (_geo(previous, point).clamp(20, 400) * 4).round(),
+          milliseconds: (_geo(previous, point).clamp(15, 350) * 3.5).round(),
         )
         ..forward(from: 0);
     } else {
       setState(() => _driverPoint = point);
-      _fitRoute();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _fitRoute();
+      });
+      unawaited(_refreshRoadRoute(force: true));
     }
 
     setState(() {
       _driverName = name ?? _driverName;
       _driverPhone = phone ?? _driverPhone;
-      if (_trail.isEmpty || _geo(_trail.last, point) > 15) {
+      if (_trail.isEmpty || _geo(_trail.last, point) > 12) {
         _trail.add(point);
-        if (_trail.length > 40) _trail.removeAt(0);
+        if (_trail.length > 60) _trail.removeAt(0);
       }
     });
 
-    if (_followDriver && !_userMovedMap && previous != null) {
+    if (_followDriver && !_userMovedMap) {
       _moveMap(point);
     }
+    unawaited(_refreshRoadRoute());
   }
 
   void _onMoveTick() {
@@ -468,19 +550,22 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   }
 
   LatLng get _destination {
+    if (_destinationOverride != null) return _destinationOverride!;
     final lat = _order.deliveryLat;
     final lng = _order.deliveryLng;
     if (lat != null && lng != null) return LatLng(lat, lng);
-    return _destinationOverride ?? _driverPoint ?? _defaultCenter;
+    return _driverPoint ?? _defaultCenter;
   }
 
   double? get _distanceMeters {
+    if (_roadRoute != null) return _roadRoute!.distanceMeters;
     final driver = _driverPoint;
     if (driver == null) return null;
     return _geo(driver, _destination);
   }
 
   int? get _etaMinutes {
+    if (_roadRoute != null) return _roadRoute!.durationMinutes;
     final meters = _distanceMeters;
     if (meters == null) return null;
     final hours = (meters / 1000) / _avgSpeedKmh;
@@ -490,10 +575,37 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   }
 
   String get _distanceLabel {
+    if (_roadRoute != null) return _roadRoute!.distanceLabel;
     final m = _distanceMeters;
     if (m == null) return '—';
     if (m < 1000) return '${m.round()} m';
-    return '${(m / 1000).toStringAsFixed(m < 10000 ? 1 : 0)} km';
+    return '${(m / 1000).toStringAsFixed(m < 10 ? 1 : 0)} km';
+  }
+
+  Future<void> _refreshRoadRoute({bool force = false}) async {
+    final driver = _driverPoint;
+    if (driver == null) return;
+    final now = DateTime.now();
+    if (!force && _lastRouteAt != null) {
+      final age = now.difference(_lastRouteAt!);
+      final moved = _lastRouteFrom == null
+          ? double.infinity
+          : _geo(_lastRouteFrom!, driver);
+      // Refresh at most every 25s, or when rider moved ~120 m.
+      if (age.inSeconds < 25 && moved < 120) return;
+    }
+    final result = await RouteService.fetchDrivingRoute(
+      from: driver,
+      to: _destination,
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      _roadRoute = result;
+      _routePoints = result.points;
+      _lastRouteAt = now;
+      _lastRouteFrom = driver;
+    });
+    _fitRoute();
   }
 
   void _moveMap(LatLng point, {double? zoom}) {
@@ -505,8 +617,10 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
 
   void _fitRoute() {
     if (!_mapReady) return;
-    final points = <LatLng>[_destination];
-    if (_driverPoint != null) points.add(_driverPoint!);
+    final points = <LatLng>[
+      if (_routePoints.isNotEmpty) ..._routePoints else _destination,
+      ?_driverPoint,
+    ];
     if (points.length == 1) {
       _moveMap(points.first, zoom: 15);
       return;
@@ -597,6 +711,9 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
               flex: 4,
               child: _NoPartnerCancelledHero(
                 reason: _order.cancelReason,
+                refundLabel: _order.needsOrHasRefund
+                    ? _order.refundStatusLabel
+                    : null,
                 onTryAgain: () {
                   Navigator.of(context).popUntil((route) => route.isFirst);
                 },
@@ -608,6 +725,9 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
               child: Stack(
                 children: [
                   FlutterMap(
+                    key: ValueKey(
+                      'track-map-${_order.id}-${_order.driverId ?? 'none'}',
+                    ),
                     mapController: _mapController,
                     options: MapOptions(
                       initialCenter: _driverPoint ?? _destination,
@@ -640,12 +760,22 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
                           polylines: [
                             Polyline(
                               points: List<LatLng>.from(_trail),
-                              color: AppColors.primary.withValues(alpha: 0.45),
-                              strokeWidth: 4,
+                              color: AppColors.primary.withValues(alpha: 0.35),
+                              strokeWidth: 3.5,
                             ),
                           ],
                         ),
-                      if (_driverPoint != null)
+                      if (_routePoints.length >= 2)
+                        PolylineLayer(
+                          polylines: [
+                            Polyline(
+                              points: List<LatLng>.from(_routePoints),
+                              color: AppColors.royalPurple.withValues(alpha: 0.9),
+                              strokeWidth: 4.5,
+                            ),
+                          ],
+                        )
+                      else if (_driverPoint != null)
                         PolylineLayer(
                           polylines: [
                             Polyline(
@@ -718,15 +848,45 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
                         moving: onWay,
                       ),
                     ),
-                  if (_loadingDriver && _driverPoint == null)
-                    const Positioned(
+                  if (_order.hasDriver && _driverPoint == null)
+                    Positioned(
                       top: 12,
-                      left: 0,
-                      right: 0,
-                      child: Center(
-                        child: Chip(
-                          label: Text('Finding your delivery partner…'),
-                          avatar: IceCreamLoader.small(size: 18),
+                      left: 12,
+                      right: 12,
+                      child: Material(
+                        color: Colors.white,
+                        elevation: 3,
+                        borderRadius: BorderRadius.circular(14),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          child: Row(
+                            children: [
+                              if (_loadingDriver)
+                                const IceCreamLoader.small(size: 20)
+                              else
+                                const Icon(
+                                  Icons.two_wheeler_rounded,
+                                  color: AppColors.primary,
+                                  size: 22,
+                                ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  _loadingDriver
+                                      ? 'Locating your delivery partner…'
+                                      : 'Partner assigned. Waiting for live GPS…',
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.deepInk,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -914,10 +1074,12 @@ class _PartnerSearchHero extends StatelessWidget {
 class _NoPartnerCancelledHero extends StatelessWidget {
   const _NoPartnerCancelledHero({
     this.reason,
+    this.refundLabel,
     required this.onTryAgain,
   });
 
   final String? reason;
+  final String? refundLabel;
   final VoidCallback onTryAgain;
 
   @override
@@ -955,6 +1117,19 @@ class _NoPartnerCancelledHero extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
+          if (refundLabel != null && refundLabel!.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              refundLabel!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 13,
+                height: 1.35,
+                color: AppColors.royalPurple,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
           const SizedBox(height: 20),
           FilledButton(
             onPressed: onTryAgain,
@@ -1085,9 +1260,11 @@ class _StatusPanel extends StatelessWidget {
     }();
 
     final headline = status == 'cancelled'
-        ? (order.cancelledNoDriver
-            ? 'Cancelled — no partner available'
-            : 'This order was cancelled')
+        ? (order.cancelledStoreNoResponse
+            ? 'Cancelled — store did not accept in time'
+            : order.cancelledNoDriver
+                ? 'Cancelled — no partner available'
+                : 'This order was cancelled')
         : order.isWaitingForPartner
             ? (partnerPhase == 'expanding'
                 ? 'Still searching for a free partner…'
@@ -1237,6 +1414,18 @@ class _StatusPanel extends StatelessWidget {
                 fontWeight: FontWeight.w700,
               ),
             ),
+            if (order.needsOrHasRefund &&
+                order.refundStatusLabel.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                order.refundStatusLabel,
+                style: const TextStyle(
+                  color: AppColors.royalPurple,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12.5,
+                ),
+              ),
+            ],
             if (onTryAgain != null) ...[
               const SizedBox(height: 14),
               SizedBox(

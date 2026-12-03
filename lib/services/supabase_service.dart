@@ -634,6 +634,7 @@ class SupabaseService {
   }
 
   /// Customer cancels before pickup (placed / preparing / awaiting_payment).
+  /// Idempotent if already cancelled. Triggers Razorpay refund when paid.
   Future<CustomerOrder> cancelCustomerOrder(
     String orderId, {
     String reason = 'cancelled_by_customer',
@@ -661,13 +662,14 @@ class SupabaseService {
       }
 
       // Always re-read so UI matches DB even if RPC payload is odd.
-      final refreshed = await fetchOrderById(orderId);
+      var refreshed = await fetchOrderById(orderId);
       if (refreshed != null &&
           refreshed.status.toLowerCase() == 'cancelled') {
+        refreshed = await _ensureRefundIfNeeded(refreshed);
         return refreshed;
       }
       if (parsed != null && parsed.status.toLowerCase() == 'cancelled') {
-        return parsed;
+        return await _ensureRefundIfNeeded(parsed);
       }
       if (refreshed != null) {
         throw Exception(
@@ -683,7 +685,7 @@ class SupabaseService {
           text.contains('schema cache')) {
         throw Exception(
           'Cancel is not set up on the server yet. Ask admin to run '
-          'supabase/customer_cancel_order.sql in Supabase.',
+          'supabase/order_refunds.sql in Supabase.',
         );
       }
       if (text.contains('already picked up')) {
@@ -696,6 +698,40 @@ class SupabaseService {
         throw Exception('Please sign in again, then cancel the order.');
       }
       rethrow;
+    }
+  }
+
+  /// Calls Edge Function to refund a cancelled paid order (idempotent).
+  Future<CustomerOrder> requestOrderRefund(String orderId) async {
+    if (!SupabaseGate.ready) {
+      throw Exception('Supabase is not initialized');
+    }
+    try {
+      await _client.functions.invoke(
+        'refund-razorpay-payment',
+        body: {'order_id': orderId},
+      );
+    } catch (e) {
+      debugPrint('[Refund] invoke failed: $e');
+    }
+    final refreshed = await fetchOrderById(orderId);
+    if (refreshed != null) return refreshed;
+    throw Exception('Could not refresh order after refund');
+  }
+
+  /// If cancelled + paid/refund_pending, kick the refund Edge Function once.
+  Future<CustomerOrder> _ensureRefundIfNeeded(CustomerOrder order) async {
+    final ps = order.paymentStatus.toLowerCase();
+    final needs = order.status.toLowerCase() == 'cancelled' &&
+        (ps == 'paid' || ps == 'refund_pending' || ps == 'refund_failed') &&
+        (order.razorpayPaymentId?.isNotEmpty ?? false) &&
+        (order.razorpayRefundId == null || order.razorpayRefundId!.isEmpty);
+    if (!needs) return order;
+    try {
+      return await requestOrderRefund(order.id);
+    } catch (e) {
+      debugPrint('[Refund] ensure failed: $e');
+      return order;
     }
   }
 
@@ -1026,49 +1062,6 @@ class SupabaseService {
     } catch (e) {
       debugPrint('[Track] fetchDriverLocation failed: $e');
       return null;
-    }
-  }
-
-  /// Fetches all orders for Admin view
-  Future<List<CustomerOrder>> fetchAdminOrders() async {
-    if (!SupabaseGate.ready) return [];
-    try {
-      return await _retry(() async {
-        final data = await _client
-            .from('orders')
-            .select()
-            .order('created_at', ascending: false)
-            .limit(200);
-
-        final list = (data as List)
-            .map((row) => CustomerOrder.fromMap(Map<String, dynamic>.from(row as Map)))
-            .toList();
-        list.sort(_compareOrdersNewestFirst);
-        return list;
-      });
-    } catch (e) {
-      debugPrint('[Orders Error] Could not fetch admin orders: $e');
-      return [];
-    }
-  }
-
-  /// Updates status of an order (for Admin)
-  Future<void> updateOrderStatus(String orderId, String newStatus) async {
-    if (!SupabaseGate.ready) return;
-    try {
-      await _retry(() async {
-        await _client
-            .from('orders')
-            .update({
-              'status': newStatus,
-              'updated_at': DateTime.now().toUtc().toIso8601String(),
-            })
-            .eq('id', orderId);
-        debugPrint('[Orders] Updated order $orderId to status $newStatus');
-      });
-    } catch (e) {
-      debugPrint('[Orders Error] Could not update order status: $e');
-      rethrow;
     }
   }
 
