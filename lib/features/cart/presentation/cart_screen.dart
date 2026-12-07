@@ -9,6 +9,7 @@ import 'package:sheetal_icecream/features/auth/presentation/auth_bottom_sheet.da
 import 'package:sheetal_icecream/features/cart/cubit/cart_cubit.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_state.dart';
 import 'package:sheetal_icecream/features/cart/presentation/checkout_screen.dart';
+import 'package:sheetal_icecream/features/catalog/cubit/catalog_cubit.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_cubit.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_state.dart';
 
@@ -107,53 +108,119 @@ class _CartBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final scheme = Theme.of(context).colorScheme;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+    final catalog = context.watch<CatalogCubit>().state;
+    final canCheckout = catalog.canShop;
+
+    return Column(
       children: [
-        _Card(
-          child: Column(
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
-              for (var i = 0; i < cart.lines.length; i++) ...[
-                _CartLineTile(line: cart.lines[i]),
-                if (i != cart.lines.length - 1)
-                  Divider(height: 1, thickness: 1, color: colors.line),
+              _Card(
+                child: Column(
+                  children: [
+                    for (var i = 0; i < cart.lines.length; i++) ...[
+                      _CartLineTile(line: cart.lines[i]),
+                      if (i != cart.lines.length - 1)
+                        Divider(height: 1, thickness: 1, color: colors.line),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              _Card(child: _Bill(cart: cart)),
+              if (!canCheckout) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF1F5),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.borderPink),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(
+                        Icons.storefront_rounded,
+                        color: AppColors.primary,
+                        size: 22,
+                      ),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'No store is currently available. Please try again sometime.',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.royalPurple,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ],
           ),
         ),
-        const SizedBox(height: 12),
-        _Card(child: _Bill(cart: cart)),
-        const SizedBox(height: 12),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: AppColors.brandGradient,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              key: const Key('checkout-button'),
-              borderRadius: BorderRadius.circular(12),
-              onTap: () {
-                AuthBottomSheet.requireAuth(
-                  context,
-                  onAuthenticated: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const CheckoutScreen()),
-                    );
-                  },
-                );
-              },
-              child: SizedBox(
-                height: 52,
-                width: double.infinity,
-                child: Center(
-                  child: Text(
-                    'Proceed to Checkout',
-                    style: TextStyle(
-                      color: scheme.onPrimary,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
+        Material(
+          color: Colors.white,
+          elevation: 8,
+          shadowColor: Colors.black26,
+          child: Padding(
+            // Cart sits above shell bottom nav (already SafeArea'd).
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: canCheckout ? AppColors.brandGradient : null,
+                color: canCheckout ? null : const Color(0xFFD1D5DB),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: const Key('checkout-button'),
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: !canCheckout
+                      ? () {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'No store is currently available. Please try again sometime.',
+                              ),
+                            ),
+                          );
+                        }
+                      : () {
+                          AuthBottomSheet.requireAuth(
+                            context,
+                            onAuthenticated: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => const CheckoutScreen(),
+                                ),
+                              );
+                            },
+                          );
+                        },
+                  child: SizedBox(
+                    height: 52,
+                    width: double.infinity,
+                    child: Center(
+                      child: Text(
+                        canCheckout
+                            ? 'Proceed to Checkout'
+                            : 'No Store Available',
+                        style: TextStyle(
+                          color: canCheckout
+                              ? scheme.onPrimary
+                              : const Color(0xFF4B5563),
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                     ),
                   ),
                 ),

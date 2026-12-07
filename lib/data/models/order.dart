@@ -304,7 +304,9 @@ class CustomerOrder {
 
     final id = map['id']?.toString() ?? '';
     final orderNum = map['order_number']?.toString() ??
-        (id.length > 8 ? 'SHT${id.substring(0, 6).toUpperCase()}' : 'SHT100000');
+        (id.length >= 8
+            ? 'ORD-${id.substring(0, 8).toUpperCase()}'
+            : 'ORD-UNKNOWN');
 
     final driverRaw = map['driver_id']?.toString();
     final driverId =

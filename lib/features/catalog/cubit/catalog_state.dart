@@ -84,6 +84,13 @@ class CatalogState extends Equatable {
   /// active stores' service_radius_km (shows "Store is coming soon").
   final bool locationServiceable;
 
+  /// True when at least one active warehouse exists in the backend.
+  bool get hasActiveStores => stores.isNotEmpty;
+
+  /// Customer can browse & checkout only with an active selected store.
+  bool get canShop =>
+      hasActiveStores && selectedStore != null && locationServiceable;
+
   /// Distinct cities where active stores currently operate.
   List<String> get serviceableCities {
     final seen = <String>{};

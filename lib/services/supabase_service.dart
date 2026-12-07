@@ -5,7 +5,7 @@ import 'package:sheetal_icecream/data/models/order.dart';
 import 'package:sheetal_icecream/data/models/user_address.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_state.dart';
 
-/// True only after [Supabase.initialize] has finished.
+
 class SupabaseGate {
   static bool get ready {
     try {
@@ -24,7 +24,7 @@ class SupabaseService {
 
   static String? _guestId;
 
-  /// Returns the logged-in user ID or a persistent guest ID
+
   String get currentUserId {
     final user = _client.auth.currentUser;
     if (user != null) return user.id;
@@ -41,11 +41,6 @@ class SupabaseService {
     }
   }
 
-  // ---------------------------------------------------------------------
-  // Realtime Streams
-  // ---------------------------------------------------------------------
-
-  /// Realtime Stream for cart items of the current user
   Stream<List<Map<String, dynamic>>> streamCart() {
     if (!SupabaseGate.ready) return const Stream.empty();
     return _client
@@ -54,7 +49,7 @@ class SupabaseService {
         .eq('user_id', currentUserId);
   }
 
-  /// Realtime Stream for wishlist of the current user
+
   Stream<Set<int>> streamWishlist() {
     if (!SupabaseGate.ready) return const Stream.empty();
     return _client
@@ -64,19 +59,12 @@ class SupabaseService {
         .map((rows) => rows.map((r) => (r['product_id'] as num).toInt()).toSet());
   }
 
-  // ---------------------------------------------------------------------
-  // Network Resilience Helper
-  // ---------------------------------------------------------------------
 
   Future<T> _retry<T>(Future<T> Function() action, {int maxAttempts = 5}) {
     return withSupabaseRetry(action, maxAttempts: maxAttempts);
   }
 
-  // ---------------------------------------------------------------------
-  // Cart Operations
-  // ---------------------------------------------------------------------
 
-  /// Fetches cart items. Key is (productId, variantId).
   Future<Map<(int, int), int>> fetchCart() async {
     if (!SupabaseGate.ready) return {};
     try {
@@ -96,7 +84,6 @@ class SupabaseService {
         return quantities;
       });
     } catch (e) {
-      // Fallback if variant_id column is not migrated yet.
       debugPrint('Error fetching cart (trying legacy): $e');
       try {
         final data = await _client
@@ -170,7 +157,6 @@ class SupabaseService {
     }
   }
 
-  /// Clears all cart items for current user in Supabase
   Future<void> clearCart() async {
     if (!SupabaseGate.ready) return;
     try {
@@ -183,11 +169,7 @@ class SupabaseService {
     }
   }
 
-  // ---------------------------------------------------------------------
-  // Wishlist Operations
-  // ---------------------------------------------------------------------
-
-  /// Fetches wishlist product IDs for current user from Supabase
+ 
   Future<Set<int>> fetchWishlist() async {
     if (!SupabaseGate.ready) return {};
     try {
@@ -270,7 +252,6 @@ class SupabaseService {
     }
   }
 
-  /// Inserts or updates an address for the current user
   Future<UserAddress?> saveAddress(UserAddress address) async {
     if (!SupabaseGate.ready || !isSignedIn) return null;
     try {
@@ -337,16 +318,32 @@ class SupabaseService {
     }
   }
 
-  // ---------------------------------------------------------------------
-  // Orders Operations (Online Prepaid)
-  // ---------------------------------------------------------------------
+
+  Future<String> allocateOrderNumber() async {
+    if (!SupabaseGate.ready) {
+      throw Exception('Supabase is not initialized');
+    }
+    try {
+      final raw = await _client.rpc('next_order_number');
+      final value = raw?.toString().trim() ?? '';
+      if (value.startsWith('ORD-')) return value;
+    } catch (e) {
+      debugPrint('[Order] next_order_number RPC failed: $e');
+    }
+    throw Exception(
+      'Order number sequence is not set up. '
+      'Run supabase/order_number_sequence.sql in Supabase.',
+    );
+  }
 
   /// Creates a new order in Supabase.
   /// Stores each line's [product_id] in:
   /// 1) `orders.items` JSONB
   /// 2) `order_items` rows (when that table exists)
+  ///
+  /// [orderNumber] is optional; when omitted, allocates `ORD-YYYYMMDD-#####`.
   Future<CustomerOrder> createOrder({
-    required String orderNumber,
+    String? orderNumber,
     required String customerName,
     required String customerPhone,
     required String addressText,
@@ -385,6 +382,11 @@ class SupabaseService {
         );
       }
 
+      final resolvedOrderNumber =
+          (orderNumber != null && orderNumber.trim().isNotEmpty)
+              ? orderNumber.trim()
+              : await allocateOrderNumber();
+
       // Build items json array — product_id is required on every line.
       final itemsPayload = [
         for (final line in lines)
@@ -402,7 +404,7 @@ class SupabaseService {
 
       // Exact columns matching public.orders table in Supabase
       final orderPayload = <String, dynamic>{
-        'order_number': orderNumber,
+        'order_number': resolvedOrderNumber,
         'user_id': userId,
         'customer_name': customerName,
         'customer_phone': customerPhone,
@@ -470,7 +472,7 @@ class SupabaseService {
       }
 
       debugPrint(
-        '[Order Success] Order $orderNumber placed with '
+        '[Order Success] Order $resolvedOrderNumber placed with '
         '${lines.length} items (product_ids: '
         '${lines.map((l) => l.product.id).join(', ')})',
       );

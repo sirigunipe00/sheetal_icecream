@@ -376,12 +376,20 @@ class CatalogCubit extends Cubit<CatalogState> {
 
     if (fetchedStores.isEmpty) {
       if (!isClosed) {
+        // No active warehouses — clear catalog so browsing/checkout cannot continue.
         emit(state.copyWith(
           stores: const [],
           selectedStore: null,
           nearestStoreId: null,
           storeDistancesKm: const {},
           storesLoading: false,
+          locationServiceable: false,
+          products: const [],
+          categories: const ['All'],
+          segments: const [],
+          loading: false,
+          error: null,
+          clearLoadStartedAt: true,
         ));
       }
       return;
@@ -531,6 +539,19 @@ class CatalogCubit extends Cubit<CatalogState> {
     await _resolveStores(selectNearest: false);
   }
 
+  /// Pull-to-refresh on Home: reload stores + selected store inventory from DB.
+  Future<void> refreshHome() async {
+    await _resolveStores(selectNearest: state.selectedStore == null);
+    if (isClosed) return;
+    if (state.canShop && state.selectedStore != null) {
+      await _applySelectedStoreInventory(state.selectedStore!);
+    } else if (state.hasActiveStores &&
+        state.locationServiceable &&
+        state.selectedStore != null) {
+      await loadFromSupabase();
+    }
+  }
+
   /// Re-detect the nearest store from current GPS location and switch to it.
   Future<void> detectNearestStore() async {
     await _resolveStores(selectNearest: true);
@@ -630,6 +651,18 @@ class CatalogCubit extends Cubit<CatalogState> {
     if (state.stores.isEmpty) {
       await _resolveStores(selectNearest: state.selectedStore == null);
       if (isClosed) return;
+    }
+
+    // Never load a global catalogue without an active store.
+    if (state.stores.isEmpty || state.selectedStore == null) {
+      emit(state.copyWith(
+        products: const [],
+        categories: const ['All'],
+        segments: const [],
+        loading: false,
+        clearLoadStartedAt: true,
+      ));
+      return;
     }
 
     if (!state.locationServiceable) {

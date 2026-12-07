@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -173,6 +171,19 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       return;
     }
 
+    if (!mounted) return;
+    final catalog = context.read<CatalogCubit>().state;
+    if (!catalog.canShop) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No store is currently available. Please try again sometime.',
+          ),
+        ),
+      );
+      return;
+    }
+
     final name = _name.text.trim();
     final phone = _phone.text.trim();
     final nameError = name.isEmpty ? 'Please enter your name.' : null;
@@ -191,8 +202,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
     if (!mounted) return;
     final cart = context.read<CartCubit>().state;
-    final selectedStoreId =
-        context.read<CatalogCubit>().state.selectedStore?.id;
+    final selectedStoreId = catalog.selectedStore?.id;
     if (cart.isEmpty) return;
 
     setState(() {
@@ -235,7 +245,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     }
 
     final formattedAddress = _selectedAddress!.formattedAddress;
-    final orderNumber = 'SHT${100000 + Random().nextInt(900000)}';
 
     try {
       // Always pin the order to the selected delivery address location —
@@ -250,7 +259,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 ].where((p) => p.trim().isNotEmpty).join(', '),
               );
       final customerOrder = await SupabaseService.instance.createOrder(
-        orderNumber: orderNumber,
         customerName: name,
         customerPhone: phone,
         addressText: formattedAddress,
@@ -358,6 +366,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   @override
   Widget build(BuildContext context) {
     final cart = context.watch<CartCubit>().state;
+    final catalog = context.watch<CatalogCubit>().state;
+    final canPlace = !cart.isEmpty &&
+        !_submittingOrder &&
+        !_checkingServiceability &&
+        _addressServiceable &&
+        catalog.canShop;
+    final bottomPad = MediaQuery.viewPaddingOf(context).bottom;
+
     return PopScope(
       canPop: !_submittingOrder,
       child: Stack(
@@ -504,15 +520,50 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 16),
-                DecoratedBox(
+                if (!catalog.canShop) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF1F5),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.borderPink),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(
+                          Icons.storefront_rounded,
+                          color: AppColors.primary,
+                          size: 22,
+                        ),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'No store is currently available. Please try again sometime.',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.royalPurple,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            bottomNavigationBar: Material(
+              color: Colors.white,
+              elevation: 8,
+              shadowColor: Colors.black26,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(16, 12, 16, 12 + bottomPad),
+                child: DecoratedBox(
                   decoration: BoxDecoration(
-                    gradient: (_addressServiceable && !_checkingServiceability)
-                        ? AppColors.brandGradient
-                        : null,
-                    color: (_addressServiceable && !_checkingServiceability)
-                        ? null
-                        : const Color(0xFFD1D5DB),
+                    gradient: canPlace ? AppColors.brandGradient : null,
+                    color: canPlace ? null : const Color(0xFFD1D5DB),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Material(
@@ -520,24 +571,20 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     child: InkWell(
                       key: const Key('place-order'),
                       borderRadius: BorderRadius.circular(12),
-                      onTap: (cart.isEmpty ||
-                              _submittingOrder ||
-                              _checkingServiceability ||
-                              !_addressServiceable)
-                          ? null
-                          : _placeOrder,
+                      onTap: canPlace ? _placeOrder : null,
                       child: SizedBox(
                         height: 52,
                         child: Center(
                           child: Text(
                             _checkingServiceability
                                 ? 'Checking delivery availability…'
-                                : (!_addressServiceable
-                                    ? 'Store Coming Soon to This Address'
-                                    : 'Place Order · ₹${cart.total}'),
+                                : (!catalog.canShop
+                                    ? 'No Store Available'
+                                    : (!_addressServiceable
+                                        ? 'Store Coming Soon to This Address'
+                                        : 'Place Order · ₹${cart.total}')),
                             style: TextStyle(
-                              color: (_addressServiceable &&
-                                      !_checkingServiceability)
+                              color: canPlace
                                   ? Colors.white
                                   : const Color(0xFF4B5563),
                               fontSize: 15.5,
@@ -549,7 +596,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     ),
                   ),
                 ),
-              ],
+              ),
             ),
           ),
           if (_submittingOrder)

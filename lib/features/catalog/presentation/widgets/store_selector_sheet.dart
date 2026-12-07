@@ -263,18 +263,27 @@ class _StoreSelectorSheetState extends State<StoreSelectorSheet> {
                     padding: const EdgeInsets.fromLTRB(24, 32, 24, 32),
                     child: Column(
                       children: [
-                        const Icon(
-                          Icons.store_mall_directory_outlined,
-                          size: 40,
-                          color: AppColors.softMuted,
+                        Container(
+                          width: 72,
+                          height: 72,
+                          decoration: BoxDecoration(
+                            color: AppColors.primary.withValues(alpha: 0.10),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.storefront_rounded,
+                            size: 36,
+                            color: AppColors.primary,
+                          ),
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 14),
                         const Text(
-                          'No active stores available right now.',
+                          'No store is currently available.\nPlease try again sometime.',
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 14.5,
+                            height: 1.35,
+                            fontWeight: FontWeight.w800,
                             color: AppColors.royalPurple,
                           ),
                         ),

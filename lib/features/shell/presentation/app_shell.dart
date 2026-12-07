@@ -146,7 +146,8 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
 
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    // viewPadding covers 3-button / gesture nav with edge-to-edge enabled.
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
     return BlocConsumer<ShellCubit, ShellState>(
       listenWhen: (prev, next) => prev.tab != next.tab,
@@ -162,6 +163,7 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
         final showCartBar = showFloatingBars && cartCount > 0;
         final showActiveOrder =
             showFloatingBars && _activeOrder != null && _activeOrder!.isActive;
+        // When bottom nav is hidden, lift floating bars above system gesture/buttons.
         final baseBottom = 10.0 + (_navVisible ? 0 : bottomInset);
 
         return DecoratedBox(

@@ -61,6 +61,14 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _onPullToRefresh() async {
+    final catalogCubit = context.read<CatalogCubit>();
+    final cartCubit = context.read<CartCubit>();
+    await catalogCubit.refreshHome();
+    if (!mounted) return;
+    cartCubit.reconcileWithCatalog();
+  }
+
   @override
   Widget build(BuildContext context) {
     final catalog = context.watch<CatalogCubit>().state;
@@ -81,10 +89,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return SafeArea(
       bottom: false,
-      child: CustomScrollView(
-        controller: _scroll,
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        slivers: [
+      child: RefreshIndicator(
+        color: AppColors.primary,
+        backgroundColor: Colors.white,
+        displacement: 48,
+        onRefresh: _onPullToRefresh,
+        child: CustomScrollView(
+          controller: _scroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          slivers: [
           // 1. Sheetal Magenta Delivery Header (with pure white logo)
           SliverToBoxAdapter(
             child: _DeliveryHeader(
@@ -102,8 +116,11 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
+          // No active warehouses at all
+          if (!catalog.hasActiveStores && !catalog.storesLoading)
+            const SliverToBoxAdapter(child: _NoStoresAvailableView())
           // Blinkit / Instamart-style "Store is coming soon" when no store covers this location
-          if (!catalog.locationServiceable && !catalog.storesLoading)
+          else if (!catalog.locationServiceable && !catalog.storesLoading)
             SliverToBoxAdapter(
               child: _ComingSoonView(
                 locationLabel: catalog.deliveryLocationLabel,
@@ -275,6 +292,63 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ],
+        ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NoStoresAvailableView extends StatelessWidget {
+  const _NoStoresAvailableView();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 48, 28, 120),
+      child: Column(
+        children: [
+          Container(
+            width: 88,
+            height: 88,
+            decoration: BoxDecoration(
+              color: AppColors.primary.withValues(alpha: 0.10),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.storefront_rounded,
+              size: 44,
+              color: AppColors.primary,
+            ),
+          ),
+          const SizedBox(height: 18),
+          const Text(
+            'No store is currently available.\nPlease try again sometime.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 18,
+              height: 1.35,
+              fontWeight: FontWeight.w900,
+              color: AppColors.royalPurple,
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'We will be back with fresh ice cream delivery soon.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.4,
+              color: AppColors.softMuted,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 18),
+          TextButton.icon(
+            onPressed: () => context.read<CatalogCubit>().refreshStores(),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Retry'),
+          ),
         ],
       ),
     );
@@ -1944,10 +2018,6 @@ class _FreshMilkBar extends StatelessWidget {
     );
   }
 }
-
-// ---------------------------------------------------------------------------
-// 8. Section Title & Empty Search
-// ---------------------------------------------------------------------------
 class _SectionTitle extends StatelessWidget {
   const _SectionTitle({required this.title, required this.countLabel});
 

@@ -1,16 +1,9 @@
 import 'dart:convert';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
-/// Road distance + ETA + polyline between two points.
-///
-/// Priority:
-/// 1. Google Directions API when `GOOGLE_MAPS_API_KEY` is set in `.env`
-///    (matches Google Maps Navigate closely, traffic-aware with `departure_time=now`)
-/// 2. Free public OSRM routing (no API key) — road distance/time without traffic
 class RouteResult {
   const RouteResult({
     required this.distanceMeters,
