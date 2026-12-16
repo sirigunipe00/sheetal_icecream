@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:sheetal_icecream/core/delivery/delivery_pricing.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
 import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/data/models/user_address.dart';
@@ -159,20 +160,24 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       if (_selectedAddress == null) return;
     }
 
-    if (!_addressServiceable) {
+    if (!mounted) return;
+    final catalog = context.read<CatalogCubit>().state;
+    final distanceKm = catalog.deliveryDistanceKm;
+
+    if (!_addressServiceable || !catalog.isWithinDeliveryRadius) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Store is coming soon to this delivery address. Please choose a serviceable address.',
+            catalog.hasActiveStores
+                ? DeliveryPricing.outOfRangeMessage(distanceKm: distanceKm)
+                : 'Store is coming soon to this delivery address. Please choose a serviceable address.',
           ),
         ),
       );
       return;
     }
 
-    if (!mounted) return;
-    final catalog = context.read<CatalogCubit>().state;
     if (!catalog.canShop) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -204,6 +209,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final cart = context.read<CartCubit>().state;
     final selectedStoreId = catalog.selectedStore?.id;
     if (cart.isEmpty) return;
+
+    if (!cart.meetsMinOrder) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(DeliveryPricing.minOrderMessage(cart.subtotal))),
+      );
+      return;
+    }
+
+    final deliveryFee = cart.deliveryFeeForDistance(distanceKm);
+    final payTotal = cart.totalForDistance(distanceKm);
 
     setState(() {
       _submittingOrder = true;
@@ -264,9 +279,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         addressText: formattedAddress,
         addressLabel: _selectedAddress!.label,
         subtotal: cart.subtotal,
-        deliveryFee: cart.deliveryFee,
+        deliveryFee: deliveryFee,
         handlingFee: cart.handlingFee,
-        total: cart.total,
+        total: payTotal,
         paymentMethod: _payment,
         lines: cart.lines,
         latitude: coords?.lat,
@@ -367,12 +382,30 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   Widget build(BuildContext context) {
     final cart = context.watch<CartCubit>().state;
     final catalog = context.watch<CatalogCubit>().state;
+    final distanceKm = catalog.deliveryDistanceKm;
+    final deliveryFee = cart.deliveryFeeForDistance(distanceKm);
+    final payTotal = cart.totalForDistance(distanceKm);
+    final withinRange =
+        _addressServiceable && catalog.isWithinDeliveryRadius;
+    final meetsMin = cart.meetsMinOrder;
     final canPlace = !cart.isEmpty &&
         !_submittingOrder &&
         !_checkingServiceability &&
-        _addressServiceable &&
+        withinRange &&
+        meetsMin &&
         catalog.canShop;
     final bottomPad = MediaQuery.viewPaddingOf(context).bottom;
+
+    String placeOrderLabel() {
+      if (_checkingServiceability) return 'Checking delivery availability…';
+      if (!catalog.hasActiveStores) return 'No Store Available';
+      if (!withinRange) return 'Out of delivery range';
+      if (!meetsMin) {
+        return 'Add ₹${cart.amountShortOfMinOrder} more';
+      }
+      if (!catalog.canShop) return 'No Store Available';
+      return 'Place Order · ₹$payTotal';
+    }
 
     return PopScope(
       canPop: !_submittingOrder,
@@ -398,7 +431,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 ),
                 const SizedBox(height: 8),
                 _deliveryAddressCard(),
-                if (!_addressServiceable && _selectedAddress != null) ...[
+                if ((!withinRange || !catalog.isWithinDeliveryRadius) &&
+                    _selectedAddress != null) ...[
                   const SizedBox(height: 10),
                   Container(
                     padding: const EdgeInsets.all(12),
@@ -409,16 +443,22 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     ),
                     child: Row(
                       children: [
-                        const Icon(
-                          Icons.store_mall_directory_rounded,
+                        Icon(
+                          catalog.hasActiveStores
+                              ? Icons.location_off_rounded
+                              : Icons.store_mall_directory_rounded,
                           size: 20,
-                          color: Color(0xFFC2410C),
+                          color: const Color(0xFFC2410C),
                         ),
                         const SizedBox(width: 10),
-                        const Expanded(
+                        Expanded(
                           child: Text(
-                            'Store is coming soon to this delivery address. Please change to a serviceable address.',
-                            style: TextStyle(
+                            catalog.hasActiveStores
+                                ? DeliveryPricing.outOfRangeMessage(
+                                    distanceKm: distanceKm,
+                                  )
+                                : 'Store is coming soon to this delivery address. Please change to a serviceable address.',
+                            style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
                               color: Color(0xFF9A3412),
@@ -502,10 +542,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         value: '₹${cart.subtotal}',
                       ),
                       _Row(
-                        label: 'Delivery',
-                        value: cart.deliveryFee == 0
-                            ? 'FREE'
-                            : '₹${cart.deliveryFee}',
+                        label: distanceKm == null
+                            ? 'Delivery'
+                            : 'Delivery · ${distanceKm.toStringAsFixed(1)} km',
+                        value: '₹$deliveryFee',
                       ),
                       _Row(
                         label: 'Handling fee',
@@ -514,13 +554,44 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       const Divider(),
                       _Row(
                         label: 'Total',
-                        value: '₹${cart.total}',
+                        value: '₹$payTotal',
                         bold: true,
                       ),
                     ],
                   ),
                 ),
-                if (!catalog.canShop) ...[
+                if (withinRange && !meetsMin) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF1F5),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.borderPink),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.shopping_bag_outlined,
+                          color: AppColors.primary,
+                          size: 22,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            DeliveryPricing.minOrderMessage(cart.subtotal),
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.royalPurple,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (!catalog.canShop && catalog.hasActiveStores == false) ...[
                   const SizedBox(height: 12),
                   Container(
                     padding: const EdgeInsets.all(12),
@@ -576,13 +647,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         height: 52,
                         child: Center(
                           child: Text(
-                            _checkingServiceability
-                                ? 'Checking delivery availability…'
-                                : (!catalog.canShop
-                                    ? 'No Store Available'
-                                    : (!_addressServiceable
-                                        ? 'Store Coming Soon to This Address'
-                                        : 'Place Order · ₹${cart.total}')),
+                            placeOrderLabel(),
+                            textAlign: TextAlign.center,
                             style: TextStyle(
                               color: canPlace
                                   ? Colors.white

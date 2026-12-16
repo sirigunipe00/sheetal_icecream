@@ -8,6 +8,7 @@ import 'package:geocoding/geocoding.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/delivery_pin_card.dart';
 import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/data/models/order.dart';
 import 'package:sheetal_icecream/features/orders/presentation/invoice_screen.dart';
@@ -38,6 +39,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
   String? _driverPhone;
   double _bearing = 0;
   bool _loadingDriver = false;
+  String? _deliveryPin;
+  bool _pinBannerDismissed = false;
   bool _cancelling = false;
   bool _mapReady = false;
   bool _followDriver = true;
@@ -78,6 +81,13 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
       duration: const Duration(milliseconds: 900),
     )..addListener(_onMoveTick);
     _bootstrap();
+    unawaited(_loadDeliveryPin());
+  }
+
+  Future<void> _loadDeliveryPin() async {
+    final pin = await SupabaseService.instance.ensureDeliveryPin();
+    if (!mounted || pin == null || pin.isEmpty) return;
+    setState(() => _deliveryPin = pin);
   }
 
   @override
@@ -695,6 +705,14 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
       ),
       body: Column(
         children: [
+          if (_deliveryPin != null &&
+              !_pinBannerDismissed &&
+              _order.isActive &&
+              status != 'cancelled')
+            DeliveryPinBanner(
+              pin: _deliveryPin!,
+              onDismiss: () => setState(() => _pinBannerDismissed = true),
+            ),
           if (waitingPartner)
             Expanded(
               flex: 5,
@@ -949,6 +967,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen>
               hasLiveLocation: _driverPoint != null,
               distanceLabel: _driverPoint != null ? _distanceLabel : null,
               etaMinutes: eta,
+              deliveryPin: _deliveryPin,
               partnerPhase: waitingPartner ? _partnerPhase : null,
               secondsRemaining:
                   _isWaitingForStoreAcceptance ? _secondsRemaining : null,
@@ -1216,6 +1235,7 @@ class _StatusPanel extends StatelessWidget {
     required this.hasLiveLocation,
     this.distanceLabel,
     this.etaMinutes,
+    this.deliveryPin,
     this.partnerPhase,
     this.secondsRemaining,
     this.cancelling = false,
@@ -1229,6 +1249,7 @@ class _StatusPanel extends StatelessWidget {
   final bool hasLiveLocation;
   final String? distanceLabel;
   final int? etaMinutes;
+  final String? deliveryPin;
   final String? partnerPhase;
   final int? secondsRemaining;
   final bool cancelling;
@@ -1379,6 +1400,12 @@ class _StatusPanel extends StatelessWidget {
                 fontWeight: FontWeight.w600,
               ),
             ),
+          ],
+          if (deliveryPin != null &&
+              status != 'cancelled' &&
+              status != 'delivered') ...[
+            const SizedBox(height: 12),
+            DeliveryPinCard(pin: deliveryPin!, compact: true),
           ],
           const SizedBox(height: 18),
           for (var i = 0; i < steps.length; i++)

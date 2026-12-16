@@ -139,6 +139,12 @@ begin
       using errcode = 'P0001';
   end if;
 
+  -- Once the store has accepted, customer cancel is not allowed.
+  if lower(coalesce(v_order.store_status, 'pending')) = 'accepted' then
+    raise exception 'Store has already accepted this order. It cannot be cancelled.'
+      using errcode = 'P0001';
+  end if;
+
   if lower(coalesce(v_order.status, '')) not in (
     'awaiting_payment', 'placed', 'preparing'
   ) then

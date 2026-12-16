@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:sheetal_icecream/core/delivery/delivery_pricing.dart';
 import 'package:sheetal_icecream/core/network/supabase_retry.dart';
 import 'package:sheetal_icecream/data/catalog/catalog_repository.dart';
 import 'package:sheetal_icecream/data/models/user_address.dart';
 import 'package:sheetal_icecream/data/models/warehouse.dart';
 import 'package:sheetal_icecream/features/catalog/cubit/catalog_state.dart';
 import 'package:sheetal_icecream/services/device_location.dart';
+import 'package:sheetal_icecream/services/route_service.dart';
 import 'package:sheetal_icecream/services/supabase_service.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -263,8 +266,8 @@ class CatalogCubit extends Cubit<CatalogState> {
   }
 
   /// Checks whether a given delivery address is within any active store's
-  /// delivery radius (`service_radius_km`). Used by Checkout to prevent orders
-  /// to unserviceable locations.
+  /// delivery radius (capped at [DeliveryPricing.maxRadiusKm]).
+  /// Prefers driving distance to the selected store when coords are available.
   Future<bool> isAddressServiceable(UserAddress address) async {
     final coords = await _geocodeUserAddress(address);
     if (coords == null) {
@@ -281,6 +284,34 @@ class CatalogCubit extends Cubit<CatalogState> {
         .where((s) => s.latitude != null && s.longitude != null)
         .toList();
     if (storesWithCoords.isEmpty) return true;
+
+    // Prefer selected store driving distance when present.
+    final selected = state.selectedStore;
+    if (selected != null &&
+        selected.latitude != null &&
+        selected.longitude != null) {
+      final drivingKm = await _drivingKmBetween(
+        fromLat: selected.latitude!,
+        fromLng: selected.longitude!,
+        toLat: coords.lat,
+        toLng: coords.lng,
+      );
+      final straightKm = DeviceLocation.distanceKm(
+        coords.lat,
+        coords.lng,
+        selected.latitude!,
+        selected.longitude!,
+      );
+      final km = drivingKm ?? straightKm;
+      if (!isClosed) {
+        emit(state.copyWith(deliveryDrivingKm: drivingKm ?? straightKm));
+      }
+      return DeliveryPricing.isWithinRadius(
+        km,
+        storeRadiusKm: selected.serviceRadiusKm,
+      );
+    }
+
     for (final s in storesWithCoords) {
       final d = DeviceLocation.distanceKm(
         coords.lat,
@@ -288,7 +319,9 @@ class CatalogCubit extends Cubit<CatalogState> {
         s.latitude!,
         s.longitude!,
       );
-      if (d <= s.serviceRadiusKm) return true;
+      if (DeliveryPricing.isWithinRadius(d, storeRadiusKm: s.serviceRadiusKm)) {
+        return true;
+      }
     }
     return false;
   }
@@ -439,14 +472,17 @@ class CatalogCubit extends Cubit<CatalogState> {
         return a.name.toLowerCase().compareTo(b.name.toLowerCase());
       });
 
-    // Check serviceability: if we have coordinates AND at least one store has
-    // coordinates, at least one store must be within its service_radius_km.
+    // Check serviceability: coords + at least one store within capped 5 km radius.
     final hasAnyStoreWithCoords =
         sortedStores.any((s) => s.latitude != null && s.longitude != null);
     if (locResult.hasCoordinates && hasAnyStoreWithCoords) {
       final serviceableStores = sortedStores.where((s) {
         final d = distances[s.id];
-        return d != null && d <= s.serviceRadiusKm;
+        return d != null &&
+            DeliveryPricing.isWithinRadius(
+              d,
+              storeRadiusKm: s.serviceRadiusKm,
+            );
       }).toList();
 
       if (serviceableStores.isEmpty) {
@@ -456,6 +492,7 @@ class CatalogCubit extends Cubit<CatalogState> {
             selectedStore: null,
             nearestStoreId: null,
             storeDistancesKm: distances,
+            clearDeliveryDrivingKm: true,
             storesLoading: false,
             locationServiceable: false,
             products: const [],
@@ -477,10 +514,15 @@ class CatalogCubit extends Cubit<CatalogState> {
       if (selectNearest || state.selectedStore == null) {
         nextSelected = nearest;
       } else {
-        nextSelected = sortedStores.firstWhere(
-          (s) => s.id == state.selectedStore!.id,
-          orElse: () => nearest,
-        );
+        final prevId = state.selectedStore!.id;
+        Warehouse? previous;
+        for (final s in serviceableStores) {
+          if (s.id == prevId) {
+            previous = s;
+            break;
+          }
+        }
+        nextSelected = previous ?? nearest;
       }
 
       emit(
@@ -489,12 +531,17 @@ class CatalogCubit extends Cubit<CatalogState> {
           selectedStore: nextSelected,
           nearestStoreId: nearest.id,
           storeDistancesKm: distances,
+          clearDeliveryDrivingKm: true,
           storesLoading: false,
           locationServiceable: true,
           locationNote: null,
           locationDeniedForever: false,
           locationServiceDisabled: false,
         ),
+      );
+      await _refreshDrivingDistanceToSelected(
+        userLat: locResult.latitude,
+        userLng: locResult.longitude,
       );
       return;
     }
@@ -525,6 +572,7 @@ class CatalogCubit extends Cubit<CatalogState> {
         selectedStore: nextSelected,
         nearestStoreId: nearestId,
         storeDistancesKm: distances,
+        clearDeliveryDrivingKm: true,
         storesLoading: false,
         locationServiceable: true,
         locationNote: locationNote,
@@ -532,6 +580,67 @@ class CatalogCubit extends Cubit<CatalogState> {
         locationServiceDisabled: locResult.serviceDisabled,
       ),
     );
+    if (locResult.hasCoordinates) {
+      await _refreshDrivingDistanceToSelected(
+        userLat: locResult.latitude,
+        userLng: locResult.longitude,
+      );
+    }
+  }
+
+  Future<double?> _drivingKmBetween({
+    required double fromLat,
+    required double fromLng,
+    required double toLat,
+    required double toLng,
+  }) async {
+    final route = await RouteService.fetchDrivingRoute(
+      from: LatLng(fromLat, fromLng),
+      to: LatLng(toLat, toLng),
+    );
+    if (route == null || route.distanceMeters <= 0) return null;
+    return route.distanceMeters / 1000.0;
+  }
+
+  /// Resolves driving km for selected store → delivery pin; enforces 5 km cap.
+  Future<void> _refreshDrivingDistanceToSelected({
+    double? userLat,
+    double? userLng,
+  }) async {
+    final store = state.selectedStore;
+    if (store == null ||
+        store.latitude == null ||
+        store.longitude == null ||
+        userLat == null ||
+        userLng == null) {
+      return;
+    }
+    final drivingKm = await _drivingKmBetween(
+      fromLat: store.latitude!,
+      fromLng: store.longitude!,
+      toLat: userLat,
+      toLng: userLng,
+    );
+    if (isClosed) return;
+    final straightKm = state.storeDistancesKm[store.id];
+    final km = drivingKm ?? straightKm;
+    final within = DeliveryPricing.isWithinRadius(
+      km,
+      storeRadiusKm: store.serviceRadiusKm,
+    );
+    emit(
+      state.copyWith(
+        deliveryDrivingKm: km,
+        locationServiceable: within ? state.locationServiceable : false,
+      ),
+    );
+    if (!within && state.locationServiceable == false) {
+      // Keep selected store for UI distance messaging; shopping stays blocked.
+      debugPrint(
+        '[Delivery] Out of ${DeliveryPricing.maxRadiusKm} km range '
+        '(${km?.toStringAsFixed(2)} km)',
+      );
+    }
   }
 
   /// Refresh active store list without overriding the user's selected store.
@@ -567,14 +676,57 @@ class CatalogCubit extends Cubit<CatalogState> {
     if (state.selectedStore?.id == store.id && state.products.isNotEmpty) {
       return;
     }
+    final straightKm = state.storeDistancesKm[store.id];
+    final withinStraight = DeliveryPricing.isWithinRadius(
+      straightKm,
+      storeRadiusKm: store.serviceRadiusKm,
+    );
     emit(
       state.copyWith(
         selectedStore: store,
         category: 'All',
         clearOpenedCategory: true,
+        clearDeliveryDrivingKm: true,
+        locationServiceable: withinStraight,
       ),
     );
-    await _applySelectedStoreInventory(store);
+    if (withinStraight) {
+      await _applySelectedStoreInventory(store);
+    } else if (!isClosed) {
+      emit(
+        state.copyWith(
+          products: const [],
+          categories: const ['All'],
+          segments: const [],
+          loading: false,
+          clearLoadStartedAt: true,
+        ),
+      );
+    }
+    final coords = await _currentDeliveryCoords();
+    if (coords != null) {
+      await _refreshDrivingDistanceToSelected(
+        userLat: coords.lat,
+        userLng: coords.lng,
+      );
+      if (!isClosed && state.locationServiceable && state.products.isEmpty) {
+        await _applySelectedStoreInventory(store);
+      }
+    }
+  }
+
+  Future<({double lat, double lng})?> _currentDeliveryCoords() async {
+    final addr = state.selectedAddress;
+    if (addr != null) {
+      return _geocodeUserAddress(addr);
+    }
+    try {
+      final details = await DeviceLocation.currentDetails();
+      if (details.latitude != null && details.longitude != null) {
+        return (lat: details.latitude!, lng: details.longitude!);
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<void> _applySelectedStoreInventory(Warehouse store) async {

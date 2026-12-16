@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
+import 'package:sheetal_icecream/core/widgets/delivery_pin_card.dart';
 import 'package:sheetal_icecream/core/widgets/ice_cream_loader.dart';
 import 'package:sheetal_icecream/core/widgets/swipe_to_home.dart';
 import 'package:sheetal_icecream/features/address/presentation/saved_addresses_sheet.dart';
@@ -23,6 +24,8 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> {
   StreamSubscription<AuthState>? _authSub;
   String? _dbFullName;
+  String? _dbPhone;
+  String? _deliveryPin;
 
   User? get _currentUser {
     if (!SupabaseGate.ready) return null;
@@ -42,18 +45,35 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _loadDbProfile() async {
     if (!SupabaseService.instance.isSignedIn) {
-      if (mounted && _dbFullName != null) {
-        setState(() => _dbFullName = null);
+      if (mounted &&
+          (_dbFullName != null || _dbPhone != null || _deliveryPin != null)) {
+        setState(() {
+          _dbFullName = null;
+          _dbPhone = null;
+          _deliveryPin = null;
+        });
       }
       return;
     }
     final row = await SupabaseService.instance.fetchUserProfile();
     if (!mounted) return;
     final name = row?['full_name']?.toString().trim();
-    if (name != null && name.isNotEmpty) {
-      setState(() => _dbFullName = name);
+    final phone = row?['phone']?.toString().trim();
+    var pin = row?['delivery_pin']?.toString().trim();
+    setState(() {
+      if (name != null && name.isNotEmpty) _dbFullName = name;
+      if (phone != null && phone.isNotEmpty) _dbPhone = phone;
+      if (pin != null && pin.isNotEmpty) _deliveryPin = pin;
+    });
+    if (pin == null || pin.isEmpty) {
+      pin = await SupabaseService.instance.ensureDeliveryPin();
+      if (!mounted) return;
+      if (pin != null && pin.isNotEmpty) setState(() => _deliveryPin = pin);
     }
   }
+
+  static bool _isSyntheticEmail(String? email) =>
+      email != null && email.toLowerCase().endsWith('@phone.sheetal.app');
 
   Future<void> _openEditProfile(
     BuildContext context, {
@@ -93,9 +113,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ? _dbFullName!
         : ((metaName != null && metaName.isNotEmpty)
             ? metaName
-            : (user?.email?.split('@').first ?? 'Guest'));
-    final phone = (user?.userMetadata?['phone'] as String?)?.trim() ?? '';
-    final email = user?.email ?? 'Sign in to sync your cart & track orders';
+            : (isLoggedIn ? 'Sheetal customer' : 'Guest'));
+    final metaPhone = (user?.userMetadata?['phone'] as String?)?.trim() ?? '';
+    final phone = metaPhone.isNotEmpty ? metaPhone : (_dbPhone ?? '');
+    final rawEmail = user?.email;
+    final email = !isLoggedIn
+        ? 'Login with your mobile number to sync your cart & track orders'
+        : (_isSyntheticEmail(rawEmail) ? '' : (rawEmail ?? ''));
 
     return SwipeToHome(
       child: DecoratedBox(
@@ -144,6 +168,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                 ),
 
+              if (isLoggedIn && _deliveryPin != null) ...[
+                const SizedBox(height: 14),
+                DeliveryPinCard(pin: _deliveryPin!),
+              ],
+
               const SizedBox(height: 16),
 
               // 2. Quick-Action 3-Card Row (Blinkit / Zepto style)
@@ -191,7 +220,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       iconBg: const Color(0xFFFFF1F2),
                       iconColor: AppColors.primary,
                       title: 'Edit profile',
-                      subtitle: 'Update your name & phone number',
+                      subtitle: 'Update your name',
                       onTap: () => _openEditProfile(
                         context,
                         currentName: displayName,
@@ -619,21 +648,23 @@ class _ProfileHeroCard extends StatelessWidget {
                           color: Colors.white,
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        email,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.white.withValues(alpha: 0.9),
-                          fontWeight: FontWeight.w500,
+                      if (email.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          email,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.white.withValues(alpha: 0.9),
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
-                      ),
+                      ],
                       if (isLoggedIn && phone.isNotEmpty) ...[
                         const SizedBox(height: 2),
                         Text(
-                          phone,
+                          phone.length == 10 ? '+91 $phone' : phone,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -660,7 +691,7 @@ class _ProfileHeroCard extends StatelessWidget {
                             ),
                           ),
                           child: const Text(
-                            'Sign In / Join',
+                            'Login with mobile',
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w800,
@@ -727,13 +758,8 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
 
   Future<void> _save() async {
     final name = _nameCtrl.text.trim();
-    final phone = _phoneCtrl.text.trim();
     if (name.isEmpty) {
       setState(() => _error = 'Please enter your full name.');
-      return;
-    }
-    if (phone.isNotEmpty && !RegExp(r'^[6-9]\d{9}$').hasMatch(phone)) {
-      setState(() => _error = 'Enter a valid 10-digit mobile number.');
       return;
     }
 
@@ -744,7 +770,6 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
     try {
       await SupabaseService.instance.updateUserProfile(
         fullName: name,
-        phone: phone,
       );
       if (!mounted) return;
       Navigator.of(context).pop(true);
@@ -837,18 +862,16 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
               const SizedBox(height: 12),
               TextField(
                 controller: _phoneCtrl,
-                keyboardType: TextInputType.phone,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                maxLength: 10,
+                readOnly: true,
                 decoration: InputDecoration(
-                  labelText: 'Phone Number (optional)',
+                  labelText: 'Mobile number (login)',
                   counterText: '',
                   prefixIcon: const Icon(
                     Icons.phone_outlined,
-                    color: AppColors.primary,
+                    color: AppColors.softMuted,
                   ),
                   filled: true,
-                  fillColor: const Color(0xFFFFF8FC),
+                  fillColor: const Color(0xFFF3F4F6),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(14),
                     borderSide: const BorderSide(color: AppColors.linePink),
@@ -859,6 +882,7 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
                   ),
                 ),
               ),
+              if (widget.email.isNotEmpty) ...[
               const SizedBox(height: 12),
               TextFormField(
                 initialValue: widget.email,
@@ -881,6 +905,7 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
                   ),
                 ),
               ),
+              ],
               if (_error != null) ...[
                 const SizedBox(height: 10),
                 Text(

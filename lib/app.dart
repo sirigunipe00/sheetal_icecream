@@ -2,19 +2,15 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:sheetal_icecream/core/auth/auth_redirect.dart';
 import 'package:sheetal_icecream/core/theme/app_responsive.dart';
 import 'package:sheetal_icecream/core/theme/app_theme.dart';
 import 'package:sheetal_icecream/data/catalog/catalog_repository.dart';
-import 'package:sheetal_icecream/features/auth/presentation/auth_screen.dart';
 import 'package:sheetal_icecream/features/cart/cubit/cart_cubit.dart';
 import 'package:sheetal_icecream/features/cart/cubit/orders_cubit.dart';
 import 'package:sheetal_icecream/features/catalog/cubit/catalog_cubit.dart';
 import 'package:sheetal_icecream/features/shell/cubit/shell_cubit.dart';
 import 'package:sheetal_icecream/features/shell/presentation/session_root.dart';
 import 'package:sheetal_icecream/features/splash/presentation/splash_screen.dart';
-import 'package:sheetal_icecream/services/supabase_service.dart';
 
 final GlobalKey<NavigatorState> sheetalNavigatorKey = GlobalKey<NavigatorState>();
 
@@ -34,8 +30,6 @@ class _SheetalAppState extends State<SheetalApp> {
   late final OrdersCubit _ordersCubit;
   late final ShellCubit _shellCubit;
   StreamSubscription? _catalogSubscription;
-  StreamSubscription<AuthState>? _authSub;
-  bool _openingReset = false;
 
   @override
   void initState() {
@@ -52,48 +46,10 @@ class _SheetalAppState extends State<SheetalApp> {
         _cartCubit.reconcileWithCatalog();
       }
     });
-
-    if (SupabaseGate.ready) {
-      _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((data) {
-        // After password is saved, never reopen the reset UI.
-        // Keep the gate across the post-reset signOut so login can complete.
-        if (data.event == AuthChangeEvent.passwordRecovery) {
-          if (PasswordRecoveryGate.shouldOpenReset) {
-            _openResetPasswordScreen();
-          }
-        }
-      });
-    }
-  }
-
-  Future<void> _openResetPasswordScreen() async {
-    if (_openingReset || !PasswordRecoveryGate.shouldOpenReset) return;
-    _openingReset = true;
-    try {
-      // Wait until navigator is ready (after splash).
-      for (var i = 0; i < 40; i++) {
-        final nav = sheetalNavigatorKey.currentState;
-        if (nav != null && nav.mounted) {
-          await nav.push(
-            MaterialPageRoute<void>(
-              fullscreenDialog: true,
-              builder: (_) => const AuthScreen(
-                initialMode: AuthMode.resetPassword,
-              ),
-            ),
-          );
-          break;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-      }
-    } finally {
-      _openingReset = false;
-    }
   }
 
   @override
   void dispose() {
-    _authSub?.cancel();
     _catalogSubscription?.cancel();
     _catalogCubit.close();
     _cartCubit.close();

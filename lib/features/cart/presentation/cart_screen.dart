@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:sheetal_icecream/core/delivery/delivery_pricing.dart';
 import 'package:sheetal_icecream/core/theme/app_colors.dart';
 import 'package:sheetal_icecream/core/widgets/dashed_line.dart';
 import 'package:sheetal_icecream/core/widgets/product_thumb.dart';
@@ -109,7 +110,22 @@ class _CartBody extends StatelessWidget {
     final colors = context.appColors;
     final scheme = Theme.of(context).colorScheme;
     final catalog = context.watch<CatalogCubit>().state;
-    final canCheckout = catalog.canShop;
+    final distanceKm = catalog.deliveryDistanceKm;
+    final deliveryFee = cart.deliveryFeeForDistance(distanceKm);
+    final payTotal = cart.totalForDistance(distanceKm);
+    final withinRange = catalog.canShop && catalog.isWithinDeliveryRadius;
+    final meetsMin = cart.meetsMinOrder;
+    final canCheckout = withinRange && meetsMin;
+
+    String blockedLabel() {
+      if (!catalog.canShop || !catalog.isWithinDeliveryRadius) {
+        return 'Out of delivery range';
+      }
+      if (!meetsMin) {
+        return DeliveryPricing.minOrderMessage(cart.subtotal);
+      }
+      return 'No Store Available';
+    }
 
     return Column(
       children: [
@@ -129,8 +145,50 @@ class _CartBody extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              _Card(child: _Bill(cart: cart)),
-              if (!canCheckout) ...[
+              _Card(
+                child: _Bill(
+                  cart: cart,
+                  deliveryFee: deliveryFee,
+                  payTotal: payTotal,
+                  distanceKm: distanceKm,
+                ),
+              ),
+              if (!catalog.canShop || !catalog.isWithinDeliveryRadius) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF7ED),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFFED7AA)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.location_off_rounded,
+                        color: Color(0xFFC2410C),
+                        size: 22,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          !catalog.hasActiveStores
+                              ? 'No store is currently available. Please try again sometime.'
+                              : DeliveryPricing.outOfRangeMessage(
+                                  distanceKm: distanceKm,
+                                ),
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF9A3412),
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else if (!meetsMin) ...[
                 const SizedBox(height: 12),
                 Container(
                   padding: const EdgeInsets.all(12),
@@ -139,18 +197,18 @@ class _CartBody extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: AppColors.borderPink),
                   ),
-                  child: const Row(
+                  child: Row(
                     children: [
-                      Icon(
-                        Icons.storefront_rounded,
+                      const Icon(
+                        Icons.shopping_bag_outlined,
                         color: AppColors.primary,
                         size: 22,
                       ),
-                      SizedBox(width: 10),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          'No store is currently available. Please try again sometime.',
-                          style: TextStyle(
+                          DeliveryPricing.minOrderMessage(cart.subtotal),
+                          style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
                             color: AppColors.royalPurple,
@@ -186,11 +244,7 @@ class _CartBody extends StatelessWidget {
                   onTap: !canCheckout
                       ? () {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'No store is currently available. Please try again sometime.',
-                              ),
-                            ),
+                            SnackBar(content: Text(blockedLabel())),
                           );
                         }
                       : () {
@@ -212,12 +266,15 @@ class _CartBody extends StatelessWidget {
                       child: Text(
                         canCheckout
                             ? 'Proceed to Checkout'
-                            : 'No Store Available',
+                            : (!meetsMin && withinRange
+                                ? 'Add ₹${cart.amountShortOfMinOrder} more'
+                                : blockedLabel()),
+                        textAlign: TextAlign.center,
                         style: TextStyle(
                           color: canCheckout
                               ? scheme.onPrimary
                               : const Color(0xFF4B5563),
-                          fontSize: 16,
+                          fontSize: 15.5,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -318,25 +375,36 @@ class _CartLineTile extends StatelessWidget {
 }
 
 class _Bill extends StatelessWidget {
-  const _Bill({required this.cart});
+  const _Bill({
+    required this.cart,
+    required this.deliveryFee,
+    required this.payTotal,
+    this.distanceKm,
+  });
 
   final CartState cart;
+  final int deliveryFee;
+  final int payTotal;
+  final double? distanceKm;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final distanceHint = distanceKm == null
+        ? null
+        : ' · ${distanceKm!.toStringAsFixed(1)} km';
     return Column(
       children: [
         _BillRow(label: 'Item total', value: '₹${cart.subtotal}'),
         _BillRow(
-          label: 'Delivery fee',
-          value: cart.deliveryFee == 0 ? 'FREE' : '₹${cart.deliveryFee}',
+          label: 'Delivery fee${distanceHint ?? ''}',
+          value: '₹$deliveryFee',
         ),
         _BillRow(label: 'Handling fee', value: '₹${cart.handlingFee}'),
         const SizedBox(height: 4),
         DashedLine(color: colors.line, height: 1),
         const SizedBox(height: 10),
-        _BillRow(label: 'To pay', value: '₹${cart.total}', emphasize: true),
+        _BillRow(label: 'To pay', value: '₹$payTotal', emphasize: true),
         const SizedBox(height: 4),
       ],
     );

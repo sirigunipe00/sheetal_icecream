@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import 'package:sheetal_icecream/core/delivery/delivery_pricing.dart';
 import 'package:sheetal_icecream/data/models/product.dart';
 
 class CartLine extends Equatable {
@@ -35,12 +36,27 @@ class CartState extends Equatable {
 
   int get subtotal => lines.fold(0, (sum, line) => sum + line.lineTotal);
 
-  /// Free once the basket reaches ₹199. An empty basket has no fee.
-  int get deliveryFee => subtotal == 0 || subtotal >= 199 ? 0 : 25;
+  /// Distance-based delivery fee (₹25–₹60). Pass store→customer km when known.
+  int deliveryFeeForDistance(double? distanceKm) {
+    if (subtotal == 0) return 0;
+    return DeliveryPricing.deliveryFeeRupees(distanceKm);
+  }
 
-  int get handlingFee => subtotal == 0 ? 0 : 5;
+  /// Fallback when distance is unknown (uses base ₹25 tier).
+  int get deliveryFee => deliveryFeeForDistance(null);
 
-  int get total => subtotal + deliveryFee + handlingFee;
+  int get handlingFee =>
+      subtotal == 0 ? 0 : DeliveryPricing.handlingFeeRupees;
+
+  int totalForDistance(double? distanceKm) =>
+      subtotal + deliveryFeeForDistance(distanceKm) + handlingFee;
+
+  int get total => totalForDistance(null);
+
+  bool get meetsMinOrder => DeliveryPricing.meetsMinOrder(subtotal);
+
+  int get amountShortOfMinOrder =>
+      DeliveryPricing.amountShortOfMinOrder(subtotal);
 
   int quantityOf(int productId, {int variantId = 0}) {
     for (final line in lines) {

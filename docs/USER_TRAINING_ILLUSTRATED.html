@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Sheetal Ice Cream — Illustrated User Training Guide</title>
+<style>
+  :root {
+    --pink: #e91e8c;
+    --purple: #5b2d8e;
+    --muted: #5a4a62;
+    --bg: #fff7fb;
+    --card: #ffffff;
+    --line: #f3d4e6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    color: #2a1833;
+    background: var(--bg);
+    line-height: 1.45;
+  }
+  .page { max-width: 900px; margin: 0 auto; padding: 28px 28px 48px; }
+  h1 { color: var(--purple); font-size: 28px; margin: 0 0 8px; }
+  h2 {
+    color: var(--pink); font-size: 22px; margin: 36px 0 8px; padding-top: 8px;
+    border-top: 3px solid var(--line);
+  }
+  h3 { color: var(--purple); font-size: 17px; margin: 0 0 8px; }
+  p, li { color: var(--muted); font-size: 14px; }
+  .lead { font-size: 15px; margin-bottom: 18px; }
+  .apps { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin: 16px 0 8px; }
+  .apps div {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px; font-size: 13px;
+  }
+  .apps strong { color: var(--purple); display: block; margin-bottom: 4px; }
+  .step {
+    background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+    padding: 16px 16px 18px; margin: 14px 0 20px;
+  }
+  .step-num {
+    display: inline-block;
+    background: linear-gradient(90deg, #e91e8c, #9b3ecb);
+    color: #fff; font-weight: 700; font-size: 12px;
+    padding: 4px 10px; border-radius: 999px; margin-bottom: 8px;
+  }
+  .shot { margin-top: 12px; text-align: center; }
+  .shot img {
+    max-width: 280px; width: 55%; height: auto; border-radius: 18px;
+    border: 1px solid #e8cfe0; box-shadow: 0 8px 24px rgba(91, 45, 142, 0.12);
+  }
+  .caption { font-size: 12px; color: #8a6a8f; margin-top: 8px; }
+  ol.actions { margin: 8px 0 0; padding-left: 20px; }
+  ol.actions li { margin: 4px 0; }
+  .note {
+    background: #fff0f7; border-left: 4px solid var(--pink);
+    padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-top: 10px;
+  }
+  .flow {
+    background: #fff; border: 1px dashed var(--pink); border-radius: 12px;
+    padding: 14px; font-size: 13px; white-space: pre-line; color: var(--purple); font-weight: 600;
+  }
+  @media print {
+    body { background: #fff; }
+    .page { padding: 0; max-width: none; }
+    h2 {
+      page-break-before: always;
+      page-break-after: avoid;
+      break-after: avoid;
+      margin: 8px 0 6px;
+      padding-top: 0;
+      border-top: none;
+    }
+    h2:first-of-type { page-break-before: avoid; }
+    /* Keep section title with the first step (avoids blank page after heading). */
+    h2 + .step,
+    h2 + .note,
+    h2 + .flow {
+      page-break-before: avoid;
+      break-before: avoid;
+    }
+    .step {
+      break-inside: auto;
+      page-break-inside: auto;
+      margin: 8px 0 12px;
+      padding: 12px;
+    }
+    .shot { margin-top: 8px; }
+    .shot img {
+      max-width: 220px;
+      width: 42%;
+      max-height: 380px;
+      object-fit: contain;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+<h1>Sheetal Ice Cream — Illustrated User Training Guide</h1>
+
+<div class="apps">
+  <div><strong>1. Sheetal Ice Cream</strong>Customer — browse, pay, track</div>
+  <div><strong>2. Sheetal Store</strong>Store staff &amp; Admin — accept, pack, stock</div>
+  <div><strong>3. Sheetal Delivery Partner</strong>Riders — pickup &amp; deliver</div>
+</div>
+
+<h2>How the 3 apps work together</h2>
+<div class="flow">Customer pays online
+→ Store buzzes → Accept → Pack → Mark Ready
+→ Partner ONLINE near store → Pickup
+→ Deliver → Customer sees Delivered</div>
+<div class="note"><strong>Remember:</strong> Prepaid online only (Razorpay). One active customer order at a time. Customer can cancel only until the store accepts. Partner search ~5 minutes, then auto-cancel + refund if nobody accepts.</div>
+
+<!-- ===================== CUSTOMER ===================== -->
+<h2>Part A — Customer App (Sheetal Ice Cream)</h2>
+
+<div class="step">
+  <div class="step-num">Step A1</div>
+  <h3>Sign In</h3>
+  <ol class="actions">
+    <li>Open <strong>Sheetal Ice Cream</strong>.</li>
+    <li>Go to Profile → <strong>Sign In / Join</strong>.</li>
+    <li>Enter <strong>Email Address</strong> and <strong>Password</strong>.</li>
+    <li>Tap <strong>Sign In</strong>.</li>
+    <li>Use <strong>Forgot password?</strong> if needed (open the reset link on the same phone).</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/c_sign_in.jpg" alt="Customer Sign In" />
+    <div class="caption">Customer Sign In — Welcome to Sheetal</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step A2</div>
+  <h3>Create Account (Register)</h3>
+  <ol class="actions">
+    <li>On the auth screen, tap <strong>Register</strong>.</li>
+    <li>Enter <strong>Your Name</strong>, <strong>Mobile number</strong>, <strong>Email Address</strong>, <strong>Password</strong>, <strong>Confirm password</strong>.</li>
+    <li>Tap <strong>Create Account</strong>.</li>
+    <li>You can shop right after success (no separate email-verify step in the app).</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/c_register.jpg" alt="Create Account" />
+    <div class="caption">Register — Create Account form</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step A3</div>
+  <h3>Home — location, store &amp; browse</h3>
+  <ol class="actions">
+    <li>Tap <strong>Delivering to …</strong> to set delivery location.</li>
+    <li>Confirm store under the pink header (name · distance).</li>
+    <li>Tap <strong>Change</strong> to pick another store.</li>
+    <li>Search ice cream; use chips: All / Ice Cream Menu / Milk / Snacks.</li>
+    <li>Browse promos and menu sections; tap a product to add to cart.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/c_home.jpg" alt="Customer Home" />
+    <div class="caption">Home — delivery location, store, search, categories</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step A4</div>
+  <h3>Select Store</h3>
+  <ol class="actions">
+    <li>From Home, tap the store row / <strong>Change</strong>.</li>
+    <li>Or tap <strong>Use Nearest Store (Current Location)</strong>.</li>
+    <li>Pick a store from the list (nearest is marked).</li>
+    <li>Products shown match that store’s inventory.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/c_select_store.jpg" alt="Select Store" />
+    <div class="caption">Select Store sheet — nearest store &amp; list</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step A5</div>
+  <h3>Categories</h3>
+  <ol class="actions">
+    <li>Open bottom tab <strong>Categories</strong>.</li>
+    <li>Choose a segment pill (Ice Cream Menu / Milk Menu / Namkeen Menu).</li>
+    <li>Use <strong>Search categories</strong> if needed.</li>
+    <li>Tap a category tile (Natural Cup, Kulfi, etc.) to open products.</li>
+    <li>Store chip at top right can also open store selection.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/c_categories.jpg" alt="Categories" />
+    <div class="caption">Categories tab — segments and category grid</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step A6</div>
+  <h3>Wishlist</h3>
+  <ol class="actions">
+    <li>On a product, tap the <strong>heart</strong> (must be signed in).</li>
+    <li>Open <strong>Wishlist</strong> tab to see saved items.</li>
+    <li>Use <strong>ADD</strong> or quantity controls to put items in cart.</li>
+    <li>Tap floating <strong>View cart</strong> when ready.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/c_wishlist.jpg" alt="Wishlist" />
+    <div class="caption">Wishlist — favourites with cart strip</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step A7</div>
+  <h3>Checkout &amp; pay online</h3>
+  <ol class="actions">
+    <li>From Cart, tap <strong>Proceed to Checkout</strong>.</li>
+    <li>Confirm delivery address (or <strong>Change</strong> / set default).</li>
+    <li>Confirm recipient name and phone.</li>
+    <li>Payment is fixed: <strong>Pay online (UPI / Card / Netbanking)</strong> via Razorpay.</li>
+    <li>Review bill → tap <strong>Place Order · ₹…</strong>.</li>
+    <li>Complete Razorpay payment. Do not press back while paying.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/c_checkout.jpg" alt="Checkout" />
+    <div class="caption">Checkout — address, Razorpay online pay, Place Order</div>
+  </div>
+  <div class="note">Which methods appear (UPI / card / netbanking) is controlled in the <strong>Razorpay Dashboard</strong>, not inside the app.</div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step A8</div>
+  <h3>Order placed success</h3>
+  <ol class="actions">
+    <li>After payment you see <strong>Order placed!</strong> with Order No.</li>
+    <li>Note the order number for support.</li>
+    <li>App searches for a delivery partner (up to ~5 min).</li>
+    <li>Tap <strong>Track order</strong>, or Continue Shopping / View in Orders.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/c_order_placed.jpg" alt="Order placed" />
+    <div class="caption">Order placed — success screen with Track order</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step A9</div>
+  <h3>Track order</h3>
+  <ol class="actions">
+    <li>Open tracking from success screen or Orders.</li>
+    <li>While searching: <strong>Finding a delivery partner…</strong> + auto-cancel timer.</li>
+    <li>Stepper: Placed → Preparing → On the way → Delivered.</li>
+    <li>Tap <strong>Cancel order</strong> only before the store accepts (refund to original method if paid). After store accept, cancel is not allowed.</li>
+    <li>Invoice icon opens tax invoice / PDF.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/c_tracking.jpg" alt="Order tracking" />
+    <div class="caption">Order tracking — partner search and Cancel order</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step A10</div>
+  <h3>Order history</h3>
+  <ol class="actions">
+    <li>Profile → <strong>Orders</strong> / <strong>Order history &amp; invoices</strong>.</li>
+    <li>Filter: All / Today / Yesterday / Last 7 Days / This Month.</li>
+    <li>Active order: <strong>Track order</strong> + <strong>Invoice</strong>.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/c_order_history.jpg" alt="Order history" />
+    <div class="caption">Customer Order history — Track order &amp; Invoice</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step A11</div>
+  <h3>Profile, support &amp; logout</h3>
+  <ol class="actions">
+    <li>Open <strong>Profile</strong> tab.</li>
+    <li>Quick actions: Orders · Addresses · Support.</li>
+    <li>Edit profile, manage saved addresses, open Help (<strong>+91 73000 51000</strong>).</li>
+    <li>Tap <strong>Log out</strong> when finished.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/c_profile.jpg" alt="Profile" />
+    <div class="caption">Profile — member card, quick actions, logout</div>
+  </div>
+</div>
+
+<!-- ===================== STORE ===================== -->
+<h2>Part B — Store App (Sheetal Store)</h2>
+
+<div class="step">
+  <div class="step-num">Step B1</div>
+  <h3>Store / Admin Sign In</h3>
+  <ol class="actions">
+    <li>Open <strong>Sheetal Store</strong> (badge: STORE &amp; ADMIN).</li>
+    <li>Enter store or admin email + password.</li>
+    <li>Tap <strong>Sign in</strong>.</li>
+    <li>Store staff land on Orders desk; Admins land on Admin Dashboard.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/s_sign_in.jpg" alt="Store Sign in" />
+    <div class="caption">Sheetal Store sign-in — staff &amp; admin</div>
+  </div>
+  <div class="note">Customers must use <strong>Sheetal Ice Cream</strong>, not this app.</div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B2</div>
+  <h3>Orders desk — Preparing / Ready / Picked Up</h3>
+  <ol class="actions">
+    <li>Keep <strong>Orders</strong> tab open during shift (buzzer for new orders).</li>
+    <li>Use pills: <strong>Preparing</strong> · <strong>Ready</strong> · <strong>Picked Up</strong>.</li>
+    <li>New orders appear under Preparing — <strong>Accept</strong> or <strong>Reject</strong> within ~60 seconds.</li>
+    <li>After packing, tap <strong>Mark Ready (Deducts Stock)</strong>.</li>
+    <li>When partner picks up, order moves to Picked Up.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/s_orders_preparing.jpg" alt="Orders Preparing" />
+    <div class="caption">Orders → Preparing (empty state when no active prep)</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B3</div>
+  <h3>Inventory — check stock</h3>
+  <ol class="actions">
+    <li>Open bottom tab <strong>Inventory</strong>.</li>
+    <li>See store summary (SKUs / present units).</li>
+    <li>Search by product, SKU or category.</li>
+    <li>Filter: All / In stock / Low stock / Out of stock.</li>
+    <li>Use <strong>In Store Scan</strong> for barcode restock.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/s_inventory.jpg" alt="Inventory" />
+    <div class="caption">Inventory — Present Stock list</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B4</div>
+  <h3>In Store Data — restock / scan</h3>
+  <ol class="actions">
+    <li>From Store hub, open <strong>In Store Data</strong>.</li>
+    <li>Choose <strong>Restock Existing</strong> (or <strong>New Product</strong>).</li>
+    <li>Tap <strong>Scan Product Barcode / QR</strong>, or search name/SKU.</li>
+    <li>Select product with the pink <strong>+</strong>.</li>
+    <li>Set quantity with +5 / +10 / +25 / +50 or − / + , then save.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/s_in_store_data.jpg" alt="In Store Data" />
+    <div class="caption">In Store Data — scan, search, quick qty</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B5</div>
+  <h3>Reports</h3>
+  <ol class="actions">
+    <li>Open bottom tab <strong>Reports</strong>.</li>
+    <li>Review Orders Today, Preparing, stock alerts, riders, staff.</li>
+    <li>Use Present Stock Data shortcuts to jump to Inventory.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/s_reports.jpg" alt="Reports" />
+    <div class="caption">Store Reports dashboard</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B6</div>
+  <h3>Store hub</h3>
+  <ol class="actions">
+    <li>Open bottom tab <strong>Store</strong>.</li>
+    <li>Use tiles: Team, Analytics, Settings, Riders Data, In Store Data, Inventory, Reports, Orders History.</li>
+    <li>Tap <strong>Logout</strong> at end of shift.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/s_store_hub.jpg" alt="Store hub" />
+    <div class="caption">Store hub — shortcuts and Logout</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B7</div>
+  <h3>Settings — Store Available &amp; Auto-accept</h3>
+  <ol class="actions">
+    <li>Store hub → <strong>Settings</strong>.</li>
+    <li>Turn <strong>Store Available</strong> ON so customers can order.</li>
+    <li><strong>Auto-accept Orders</strong>: ON = accept after 60s · OFF = cancel after 60s if nobody accepts.</li>
+    <li>Use <strong>Test Order Buzzer</strong> to check alert sound.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/s_settings.jpg" alt="Settings" />
+    <div class="caption">Settings — Store Available &amp; Auto-accept</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B8</div>
+  <h3>Orders History (store)</h3>
+  <ol class="actions">
+    <li>Store hub → <strong>Orders History</strong>.</li>
+    <li>Filter by date and status (Delivered / Cancelled / Rejected).</li>
+    <li>Tap a card for timeline details.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/s_orders_history.jpg" alt="Orders History" />
+    <div class="caption">Store Orders History — cancelled filter example</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B9</div>
+  <h3>Riders Data — approve partners</h3>
+  <ol class="actions">
+    <li>Store hub → <strong>Riders Data</strong>.</li>
+    <li>Check Approved / Active / Pending counts.</li>
+    <li>Filter Approved · Pending Approval · Active.</li>
+    <li>Approve pending riders so they can go ONLINE; use <strong>Set Inactive</strong> if needed.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/s_riders_data.png" alt="Riders Data" />
+    <div class="caption">Riders Data — approved / active partners</div>
+  </div>
+</div>
+
+<div class="note"><strong>Admin Panel (same Sheetal Store app):</strong> Sign in with an <strong>admin</strong> email. You land on <strong>Admin Dashboard</strong> with tabs Dashboard · Orders · Stores · More — not the store Orders desk.</div>
+
+<div class="step">
+  <div class="step-num">Step B10</div>
+  <h3>Admin Dashboard</h3>
+  <ol class="actions">
+    <li>Sign in with admin credentials → open <strong>Dashboard</strong>.</li>
+    <li>Filter: Today / Last 7 Days / Last 30 Days / All Time.</li>
+    <li>Review Pending/Active, Completed, Cancelled, Total Orders.</li>
+    <li>Use quick links: Orders · Stores · More.</li>
+    <li>Scroll <strong>All Stores &amp; Sales</strong> for per-store revenue and order counts; tap <strong>Manage</strong> to open Stores.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/a_dashboard.png" alt="Admin Dashboard" />
+    <div class="caption">Admin Dashboard — network overview &amp; store sales</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B11</div>
+  <h3>Admin Orders</h3>
+  <ol class="actions">
+    <li>Open bottom tab <strong>Orders</strong> (Admin Orders).</li>
+    <li>Filter by date and status (Pending / Active / Completed / Cancelled).</li>
+    <li>Review each card: customer, items, store · ACCEPTED, payment, total.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/a_orders.png" alt="Admin Orders" />
+    <div class="caption">Admin Orders — all stores order list</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B12</div>
+  <h3>Stores — list &amp; manage</h3>
+  <ol class="actions">
+    <li>Open bottom tab <strong>Stores</strong>.</li>
+    <li>See active store count; tap a store for riders &amp; orders.</li>
+    <li>Toggle store active/inactive from the card switch.</li>
+    <li>Tap <strong>Edit</strong> to update store details or credentials.</li>
+    <li>Tap <strong>Add Store</strong> to create a new warehouse.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/a_stores.png" alt="Stores" />
+    <div class="caption">Stores — list, Edit, Add Store</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B13</div>
+  <h3>Add New Warehouse / Store</h3>
+  <ol class="actions">
+    <li>From Stores, tap <strong>Add Store</strong>.</li>
+    <li>Fill Store Code, Name, Address, City, Pincode, Phone, Radius, Lat/Long, GSTIN.</li>
+    <li>Under <strong>Store App Login Credentials</strong>, set email &amp; password for store staff (or tap <strong>Generate</strong>).</li>
+    <li>Turn <strong>Active (accepting orders)</strong> ON; set <strong>Central / Fallback Warehouse</strong> if needed.</li>
+    <li>Save, then share login credentials with store staff.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/a_add_store.png" alt="Add New Warehouse" />
+    <div class="caption">Add New Warehouse / Store — details &amp; login credentials</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B14</div>
+  <h3>More — admin tools &amp; logout</h3>
+  <ol class="actions">
+    <li>Open bottom tab <strong>More</strong>.</li>
+    <li>Confirm profile shows <strong>ADMIN</strong>.</li>
+    <li>Open <strong>Inventory / Stock</strong> or <strong>Reports</strong> from Tools.</li>
+    <li>Tap <strong>Log out</strong> when finished.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/a_more.png" alt="Admin More" />
+    <div class="caption">More — Inventory / Stock, Reports, Log out</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B15</div>
+  <h3>Admin Inventory / Stock</h3>
+  <ol class="actions">
+    <li>More → <strong>Inventory / Stock</strong>.</li>
+    <li>Pick a store from the <strong>Store</strong> dropdown.</li>
+    <li>Search products; filter All / In stock / Low stock / Out of stock.</li>
+    <li>Tap a product to add, reduce, or set quantity; use history / add icons in the app bar as needed.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/a_inventory.png" alt="Admin Inventory" />
+    <div class="caption">Admin Inventory — stock across selected store</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step B16</div>
+  <h3>Admin Reports — Sales &amp; Finance</h3>
+  <ol class="actions">
+    <li>More → <strong>Reports</strong> (Sales &amp; Finance).</li>
+    <li>Choose date range and optionally filter by warehouse/store.</li>
+    <li>Review Gross Sales, Delivered Revenue, Online Payments, Avg Order Value.</li>
+    <li>Check fees, GST, verified paid, and sales by store.</li>
+    <li>Use the download icon to export / copy report data when needed.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/a_reports.png" alt="Sales &amp; Finance" />
+    <div class="caption">Sales &amp; Finance — admin reports</div>
+  </div>
+</div>
+
+<!-- ===================== PARTNER ===================== -->
+<h2>Part C — Delivery Partner App</h2>
+
+<div class="step">
+  <div class="step-num">Step C1</div>
+  <h3>Partner Sign In / Register</h3>
+  <ol class="actions">
+    <li>Open <strong>Sheetal Delivery Partner</strong>.</li>
+    <li>Enter email + password → <strong>Log In</strong>.</li>
+    <li>New partners: <strong>Register as Delivery Partner</strong> → details → nearest store → documents → submit.</li>
+    <li>Wait until status is <strong>Approved</strong> before going online.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/p_sign_in.png" alt="Partner Sign In" />
+    <div class="caption">Partner Sign In / Register</div>
+  </div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step C2</div>
+  <h3>Go ONLINE near the store</h3>
+  <ol class="actions">
+    <li>Open <strong>Home</strong>.</li>
+    <li>Toggle <strong>ONLINE</strong> (allow location + notifications).</li>
+    <li>Stay inside the store zone (~1 km). Outside zone → <strong>Go to Store</strong>.</li>
+    <li>When ready, Home shows <strong>Looking for orders</strong>.</li>
+    <li>Accept a new order when it appears (or store-assigned).</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/p_home_online.png" alt="Partner Home Online" />
+    <div class="caption">Home — ONLINE, Today / Earned, waiting for orders</div>
+  </div>
+  <div class="note">After accept: <strong>Reach Store</strong> → check items → <strong>Pickup Order</strong> → Navigate → <strong>Reached Customer</strong> → <strong>Handover Parcel</strong>. Do not collect cash — orders are <strong>Paid online</strong>.</div>
+</div>
+
+<div class="step">
+  <div class="step-num">Step C3</div>
+  <h3>Profile &amp; Rate Card</h3>
+  <ol class="actions">
+    <li>Open <strong>Profile</strong> tab.</li>
+    <li>Confirm <strong>Approved</strong> and Online/Offline badges.</li>
+    <li>Check <strong>Rate Card</strong>: ₹10 per km (2 km = ₹20, 5 km = ₹50).</li>
+    <li>Review phone (Verified), email, vehicle number.</li>
+    <li>End shift: finish delivery → Home <strong>OFFLINE</strong> → optional Log out.</li>
+  </ol>
+  <div class="shot">
+    <img src="training_screenshots/fixed/p_profile.png" alt="Partner Profile" />
+    <div class="caption">Partner Profile — rate card &amp; vehicle</div>
+  </div>
+</div>
+
+</div>
+</body>
+</html>

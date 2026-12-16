@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import 'package:sheetal_icecream/core/delivery/delivery_pricing.dart';
 import 'package:sheetal_icecream/data/catalog/catalog_repository.dart';
 import 'package:sheetal_icecream/data/models/product.dart';
 import 'package:sheetal_icecream/data/models/user_address.dart';
@@ -24,6 +25,7 @@ class CatalogState extends Equatable {
     this.selectedStore,
     this.nearestStoreId,
     this.storeDistancesKm = const {},
+    this.deliveryDrivingKm,
     this.storesLoading = false,
     this.locationNote,
     this.locationDeniedForever = false,
@@ -63,8 +65,11 @@ class CatalogState extends Equatable {
   /// ID of the nearest detected store (when device location is available).
   final String? nearestStoreId;
 
-  /// Map of warehouseId -> distance in km from user's location.
+  /// Map of warehouseId -> distance in km from user's location (straight-line).
   final Map<String, double> storeDistancesKm;
+
+  /// Driving distance (km) from selected store → current delivery pin, when known.
+  final double? deliveryDrivingKm;
 
   /// True while fetching stores or switching stores.
   final bool storesLoading;
@@ -90,6 +95,24 @@ class CatalogState extends Equatable {
   /// Customer can browse & checkout only with an active selected store.
   bool get canShop =>
       hasActiveStores && selectedStore != null && locationServiceable;
+
+  /// Preferred distance for fee / radius checks: driving when available.
+  double? get deliveryDistanceKm {
+    if (deliveryDrivingKm != null) return deliveryDrivingKm;
+    final id = selectedStore?.id;
+    if (id == null) return null;
+    return storeDistancesKm[id];
+  }
+
+  /// True when selected store → pin is within the 5 km delivery cap.
+  bool get isWithinDeliveryRadius {
+    final store = selectedStore;
+    if (store == null) return false;
+    return DeliveryPricing.isWithinRadius(
+      deliveryDistanceKm,
+      storeRadiusKm: store.serviceRadiusKm,
+    );
+  }
 
   /// Distinct cities where active stores currently operate.
   List<String> get serviceableCities {
@@ -156,6 +179,8 @@ class CatalogState extends Equatable {
     Object? selectedStore = _keepValue,
     Object? nearestStoreId = _keepValue,
     Map<String, double>? storeDistancesKm,
+    Object? deliveryDrivingKm = _keepValue,
+    bool clearDeliveryDrivingKm = false,
     bool? storesLoading,
     Object? locationNote = _keepValue,
     bool? locationDeniedForever,
@@ -190,6 +215,11 @@ class CatalogState extends Equatable {
           ? this.nearestStoreId
           : nearestStoreId as String?,
       storeDistancesKm: storeDistancesKm ?? this.storeDistancesKm,
+      deliveryDrivingKm: clearDeliveryDrivingKm
+          ? null
+          : (identical(deliveryDrivingKm, _keepValue)
+              ? this.deliveryDrivingKm
+              : deliveryDrivingKm as double?),
       storesLoading: storesLoading ?? this.storesLoading,
       locationNote: identical(locationNote, _keepValue)
           ? this.locationNote
@@ -230,6 +260,7 @@ class CatalogState extends Equatable {
         selectedStore,
         nearestStoreId,
         storeDistancesKm,
+        deliveryDrivingKm,
         storesLoading,
         locationNote,
         locationDeniedForever,

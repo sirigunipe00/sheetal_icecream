@@ -1070,13 +1070,95 @@ class SupabaseService {
   // ---------------------------------------------------------------------------
   // Customer Profile Operations (public.profiles + auth user_metadata)
   // ---------------------------------------------------------------------------
+
+  // ---------------------------------------------------------------------------
+  // Mobile OTP login (edge functions request-otp / verify-otp)
+  // ---------------------------------------------------------------------------
+
+  static String _edgeError(Object? data, int? status, String fallback) {
+    if (data is Map && data['error'] != null) {
+      return data['error'].toString();
+    }
+    if (data is String && data.trim().isNotEmpty) return data.trim();
+    return status != null ? '$fallback (code $status)' : fallback;
+  }
+
+  /// Sends a 4-digit OTP SMS to [phone10] (10-digit Indian mobile).
+  Future<void> requestLoginOtp(String phone10) async {
+    if (!SupabaseGate.ready) {
+      throw Exception('Connection not ready. Please try again.');
+    }
+    try {
+      final res = await _retry(
+        () => _client.functions.invoke(
+          'request-otp',
+          body: {'phone': phone10},
+        ),
+        maxAttempts: 3,
+      );
+      final data = res.data;
+      if (res.status != 200 || (data is Map && data['error'] != null)) {
+        throw Exception(_edgeError(data, res.status, 'Could not send OTP'));
+      }
+    } on FunctionException catch (e) {
+      throw Exception(_edgeError(e.details, e.status, 'Could not send OTP'));
+    }
+  }
+
+  /// Verifies the OTP and opens a Supabase session. Returns the delivery PIN
+  /// when the server provides one.
+  Future<String?> verifyLoginOtp({
+    required String phone10,
+    required String otp,
+  }) async {
+    if (!SupabaseGate.ready) {
+      throw Exception('Connection not ready. Please try again.');
+    }
+    try {
+      final res = await _client.functions.invoke(
+        'verify-otp',
+        body: {'phone': phone10, 'otp': otp},
+      );
+      final data = res.data;
+      if (res.status != 200 || data is! Map || data['error'] != null) {
+        throw Exception(_edgeError(data, res.status, 'Could not verify OTP'));
+      }
+      final refresh = data['refresh_token']?.toString();
+      if (refresh == null || refresh.isEmpty) {
+        throw Exception('Could not start session. Please try again.');
+      }
+      await _client.auth.setSession(refresh);
+      final pin = data['delivery_pin']?.toString();
+      return (pin != null && pin.isNotEmpty) ? pin : null;
+    } on FunctionException catch (e) {
+      throw Exception(_edgeError(e.details, e.status, 'Could not verify OTP'));
+    }
+  }
+
+  /// Returns the signed-in customer's 4-digit delivery PIN, creating it if
+  /// missing (rpc ensure_my_delivery_pin).
+  Future<String?> ensureDeliveryPin() async {
+    if (!SupabaseGate.ready || !isSignedIn) return null;
+    try {
+      final res = await _retry(
+        () => _client.rpc('ensure_my_delivery_pin'),
+        maxAttempts: 3,
+      );
+      final pin = res?.toString().trim();
+      return (pin == null || pin.isEmpty) ? null : pin;
+    } catch (e) {
+      debugPrint('[Profile] ensureDeliveryPin failed: $e');
+      return null;
+    }
+  }
+
   Future<Map<String, dynamic>?> fetchUserProfile() async {
     if (!SupabaseGate.ready || !isSignedIn) return null;
     try {
       final row = await _retry(
         () => _client
             .from('profiles')
-            .select('id, full_name, email')
+            .select('id, full_name, email, phone, delivery_pin')
             .eq('id', currentUserId)
             .maybeSingle(),
       );

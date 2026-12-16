@@ -42,9 +42,10 @@ flutter:
         - asset: assets/fonts/DMSans.ttf
 
   assets:
-    - .env
-    - assets/images/
-    - assets/videos/
+      - .env
+      - assets/images/
+      - assets/videos/
+      - shorebird.yaml
 
 flutter_launcher_icons:
     android: true
